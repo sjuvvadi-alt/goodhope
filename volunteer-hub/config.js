@@ -28,6 +28,19 @@ window.VOLUNTEER_HUB_CONFIG = {
   heroTitle: "Volunteer with Good Hope",
   heroText: "Every pantry day, volunteers help feed about 250 families on the North Shore. Come for one shift or make it part of your month.",
   heroImage: "assets/hero-volunteers.jpg",
+  donateUrl: "https://goodhopeinc.org/donate/",
+
+  // Story section on the home page (quote from the Good Hope pantry, as used on the Night of Hope page).
+  story: {
+    image: "assets/neighbors.jpg",
+    quote: "It helps me feed my children. I'm a single mother. I have four children.",
+    cite: "A neighbor at the Good Hope pantry, Lynnfield",
+    text: "Behind every number is a neighbor. Volunteers unload deliveries, stock the shelves and hand out groceries, so families leave with food for the week.",
+  },
+
+  // Closing band at the bottom of the home page.
+  ctaTitle: "Ready to lend a hand?",
+  ctaText: "Pick a shift that fits your schedule. We'll show you everything you need on the day.",
 
   // Numbers from "Good Hope Monthly Impact" on goodhopeinc.org. Update them when the website does.
   impact: {

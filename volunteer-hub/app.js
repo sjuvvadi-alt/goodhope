@@ -73,6 +73,11 @@
     ${cfg.social && Object.keys(cfg.social).length ? `<div><strong>Follow us</strong><div class="social">${Object.entries(cfg.social).filter(([, u]) => safeUrl(u)).map(([n, u]) => `<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div></div>` : ""}
     <p class="fine">${h(cfg.orgName || "")} is a 501(c)(3) nonprofit organization.</p>`;
 
+  const util = document.getElementById("utility");
+  if (util) util.innerHTML = `
+    <div class="util-contact">${cfg.phone ? `<a href="tel:${h(cfg.phone.replace(/[^\d+]/g, ""))}">${ICON.phone}<span class="num">${h(cfg.phone)}</span></a>` : ""}${cfg.contactEmail ? `<a href="mailto:${h(cfg.contactEmail)}">${h(cfg.contactEmail)}</a>` : ""}</div>
+    <div class="util-links">${safeUrl(cfg.website) ? `<a href="${h(cfg.website)}" target="_blank" rel="noopener">${h(cfg.website.replace(/^https:\/\/(www\.)?/, ""))}</a>` : ""}${safeUrl(cfg.donateUrl) ? `<a class="util-donate" href="${h(cfg.donateUrl)}" target="_blank" rel="noopener">Donate</a>` : ""}</div>`;
+
   if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase) {
     $app.innerHTML = `<div class="card stack" style="max-width:640px">
       <span class="eyebrow">Setup needed</span>
@@ -216,76 +221,98 @@
         action: `<button class="btn quiet" data-action="go" data-view="events">See open shifts</button>` },
     ];
     const upcoming = S.events.slice(0, 2);
-    const heroImg = safeUrl(cfg.heroImage) || (/^(assets\/|data:image\/)/.test(cfg.heroImage || "") ? cfg.heroImage : "");
+    const localImg = (u) => safeUrl(u) || (/^(assets\/|data:image\/)/.test(u || "") ? u : "");
+    const heroImg = localImg(cfg.heroImage);
+    const story = cfg.story || {};
+    const storyImg = localImg(story.image);
     const first = (p.full_name || "").split(" ")[0];
+    // "Volunteer with Good Hope" -> "Volunteer with <em>Good Hope</em>"
+    const accent = (t) => { const m = String(t || "").match(/^(.*\b(?:with|to|get|for)\s)(.+)$/i); return m ? `${h(m[1])}<em>${h(m[2])}</em>` : h(t); };
+    const callBtn = cfg.phone ? `<a class="btn lg ghost-dark" href="tel:${h(cfg.phone.replace(/[^\d+]/g, ""))}">${ICON.phone}Call ${h(cfg.phone)}</a>` : "";
 
     $app.innerHTML = `<div class="home">
       <section class="home-hero" ${heroImg ? `style="--hero-img:url('${h(heroImg)}')"` : ""}>
         <div class="home-hero-in">
-          <h1>${h(cfg.heroTitle || "Volunteer with us")}</h1>
-          <p>${h(cfg.heroText || cfg.tagline || "")}</p>
+          <h1>${accent(cfg.heroTitle || "Volunteer with us")}</h1>
+          <p class="lead">${h(cfg.heroText || cfg.tagline || "")}</p>
           <div class="row">
             <button class="btn lg light" data-action="go" data-view="events">Find a shift</button>
-            ${S.session ? "" : `<button class="btn lg outline-light" data-action="scroll" data-target="how">How to get started</button>`}
+            ${S.session ? `<button class="btn lg outline-light" data-action="go" data-view="my">My shifts</button>` : `<button class="btn lg outline-light" data-action="scroll" data-target="how">How it works</button>`}
           </div>
           ${cfg.phone ? `<p class="hero-phone">${ICON.phone}<span>Questions? Call <strong class="num">${h(cfg.phone)}</strong></span></p>` : ""}
         </div>
       </section>
 
-      <div class="wrap-in stack-xl">
-        ${S.session && next ? `<section class="welcome card">
-            <div><p class="muted">Welcome back${first ? ", " + h(first) : ""}. Your next shift:</p>
-              <h2>${h(next.shift.event.title)} · ${h(next.shift.role)}</h2>
+      ${cfg.impact?.items?.length ? `<section class="impact-band" aria-label="Our impact"><div class="wrap-in">
+        <div class="impact">${cfg.impact.items.map(([n, l]) => `<div><b class="num">${h(n)}</b><span>${h(l)}</span></div>`).join("")}</div>
+        ${cfg.impact.source ? `<p class="impact-src">${h(cfg.impact.source)}</p>` : ""}
+      </div></section>` : ""}
+
+      ${(S.session && next) || (S.session && !onboarded()) || pinned ? `<div class="wrap-in status-stack">
+        ${S.session && next ? `<section class="welcome">
+            <div><p class="muted">Welcome back${first ? ", " + h(first) : ""}. Your next shift</p>
+              <h2>${h(next.shift.event.title)} <span class="muted-ink">· ${h(next.shift.role)}</span></h2>
               <div class="meta"><span>${ICON.clock}${h(fmtRange(next.shift.starts_at, next.shift.ends_at))}</span>${next.shift.event.location ? `<span>${ICON.pin}${h(next.shift.event.location)}</span>` : ""}</div></div>
             <div class="row"><button class="btn" data-action="go" data-view="my">My shifts</button>
               <a class="btn quiet" target="_blank" rel="noopener" href="${h(gcalLink(`${next.shift.event.title} (${next.shift.role})`, next.shift.starts_at, next.shift.ends_at, next.shift.event.location, "Volunteer shift with " + (cfg.orgName || "")))}">Add to calendar</a></div>
           </section>` : ""}
         ${S.session && !onboarded() ? `<div class="banner"><div><strong>Finish your volunteer profile</strong><p class="small">It takes about 5 minutes, and you'll need it before you can sign up for a shift.</p></div>
           <button class="btn" data-action="go" data-view="profile">Finish my profile</button></div>` : ""}
-        ${pinned ? `<section class="notice-pin"><span class="eyebrow">News · ${h(fmtDate(pinned.created_at, { month: "short", day: "numeric" }))}</span>
+        ${pinned ? `<section class="notice-pin"><span class="notice-date">News · ${h(fmtDate(pinned.created_at, { month: "short", day: "numeric" }))}</span>
           <strong>${h(pinned.title)}</strong>${pinned.body ? `<p class="desc">${h(pinned.body.length > 280 ? pinned.body.slice(0, 280) + "…" : pinned.body)}</p>` : ""}
           <button class="linkish small" data-action="go" data-view="notices">All news</button></section>` : ""}
+      </div>` : ""}
 
-        ${cfg.impact?.items?.length ? `<section class="impact" aria-label="Our impact">
-          ${cfg.impact.items.map(([n, l]) => `<div><b class="num">${h(n)}</b><span>${h(l)}</span></div>`).join("")}
-          ${cfg.impact.source ? `<p class="small muted impact-src">${h(cfg.impact.source)}</p>` : ""}
-        </section>` : ""}
+      <section id="how" class="section"><div class="wrap-in">
+        <div class="section-head"><h2>How to get <em>started</em></h2><p>From your first visit to your first shift, in four steps.</p></div>
+        <ol class="timeline">
+          ${steps.map((st, i) => `<li class="${S.session && st.done ? "done" : ""}">
+            <span class="tl-n" aria-hidden="true">${S.session && st.done ? ICON.check : i + 1}</span>
+            <h3>${h(st.title)}${S.session && st.done ? ` <span class="sr">(done)</span>` : ""}</h3>
+            <p>${h(st.text)}</p>${st.action ? `<div class="tl-action">${st.action}</div>` : ""}
+          </li>`).join("")}
+        </ol>
+      </div></section>
 
-        <section id="how" class="stack">
-          <h2 class="section-title">How to get started</h2>
-          <ol class="how">
-            ${steps.map((st, i) => `<li class="${S.session && st.done ? "done" : ""}">
-              <span class="how-n" aria-hidden="true">${S.session && st.done ? ICON.check : i + 1}</span>
-              <div class="stack" style="gap:6px"><h3>${h(st.title)}${S.session && st.done ? ` <span class="sr">(done)</span>` : ""}</h3><p class="muted">${h(st.text)}</p>${st.action ? `<div>${st.action}</div>` : ""}</div>
-            </li>`).join("")}
-          </ol>
-        </section>
-
-        ${cfg.roles?.length ? `<section class="stack">
-          <h2 class="section-title">Ways to help</h2>
-          <div class="roles">${cfg.roles.map((r) => `<article class="role">
-            <h3>${h(r.title)}</h3><p>${h(r.text)}</p>
-            <dl>${r.when ? `<dt>When</dt><dd>${h(r.when)}</dd>` : ""}${r.where ? `<dt>Where</dt><dd>${h(r.where)}</dd>` : ""}</dl>
-          </article>`).join("")}</div>
-        </section>` : ""}
-
-        <section class="stack">
-          <div class="spread"><h2 class="section-title">Coming up</h2>
-            <div class="row"><button class="btn quiet" data-action="go" data-view="calendar">Calendar</button><button class="btn" data-action="go" data-view="events">See all shifts</button></div></div>
-          ${upcoming.length ? upcoming.map(eventCard).join("") : `<div class="empty"><p>New dates are posted regularly. Check back soon${cfg.phone ? ` or call ${h(cfg.phone)}` : ""}.</p></div>`}
-        </section>
-
-        <div class="two-col">
-          ${cfg.firstShiftTips?.length ? `<section class="stack">
-            <h2 class="section-title">Your first shift</h2>
-            <ul class="ticks">${cfg.firstShiftTips.map((t) => `<li>${ICON.check}<span>${h(t)}</span></li>`).join("")}</ul>
-          </section>` : ""}
-          ${cfg.faq?.length ? `<section class="stack">
-            <h2 class="section-title">Questions</h2>
-            <div class="faq">${cfg.faq.map(([q, a]) => `<details><summary>${h(q)}</summary><p>${h(a)}</p></details>`).join("")}</div>
-          </section>` : ""}
+      ${story.quote ? `<section class="section soft"><div class="wrap-in story">
+        ${storyImg ? `<figure class="story-img"><img src="${h(storyImg)}" alt="Neighbors collecting groceries at the Good Hope food pantry" loading="lazy"></figure>` : ""}
+        <div class="story-text">
+          <blockquote>${h(story.quote)}</blockquote>
+          ${story.cite ? `<cite>${h(story.cite)}</cite>` : ""}
+          ${story.text ? `<p>${h(story.text)}</p>` : ""}
+          <div><button class="btn" data-action="go" data-view="events">Volunteer at the pantry</button></div>
         </div>
-      </div>
+      </div></section>` : ""}
+
+      ${cfg.roles?.length ? `<section class="section"><div class="wrap-in">
+        <div class="section-head"><h2>Ways to <em>help</em></h2><p>Most volunteers start at the pantry. Try different roles as you go.</p></div>
+        <div class="ways">${cfg.roles.map((r) => `<article>
+          <h3>${h(r.title)}</h3><p>${h(r.text)}</p>
+          <dl>${r.when ? `<div><dt>When</dt><dd>${h(r.when)}</dd></div>` : ""}${r.where ? `<div><dt>Where</dt><dd>${h(r.where)}</dd></div>` : ""}</dl>
+        </article>`).join("")}</div>
+      </div></section>` : ""}
+
+      <section class="section soft"><div class="wrap-in">
+        <div class="section-head split"><div><h2>Coming <em>up</em></h2><p>Sign up right here, or see every date on the calendar.</p></div>
+          <div class="row"><button class="btn quiet" data-action="go" data-view="calendar">Calendar</button><button class="btn" data-action="go" data-view="events">All shifts</button></div></div>
+        <div class="event-list">${upcoming.length ? upcoming.map(eventCard).join("") : `<div class="empty"><p>New dates are posted regularly. Check back soon${cfg.phone ? ` or call ${h(cfg.phone)}` : ""}.</p></div>`}</div>
+      </div></section>
+
+      <section class="section"><div class="wrap-in two-col">
+        ${cfg.firstShiftTips?.length ? `<div>
+          <div class="section-head"><h2>Your first <em>shift</em></h2></div>
+          <ul class="ticks">${cfg.firstShiftTips.map((t) => `<li>${ICON.check}<span>${h(t)}</span></li>`).join("")}</ul>
+        </div>` : ""}
+        ${cfg.faq?.length ? `<div>
+          <div class="section-head"><h2>Common <em>questions</em></h2></div>
+          <div class="faq">${cfg.faq.map(([q, a]) => `<details><summary>${h(q)}</summary><p>${h(a)}</p></details>`).join("")}</div>
+        </div>` : ""}
+      </div></section>
+
+      <section class="cta-band"><div class="wrap-in cta-in">
+        <div><h2>${accent(cfg.ctaTitle || "Ready to lend a hand?")}</h2>${cfg.ctaText ? `<p>${h(cfg.ctaText)}</p>` : ""}</div>
+        <div class="row"><button class="btn lg" data-action="go" data-view="events">Find a shift</button>${callBtn}</div>
+      </div></section>
     </div>`;
   };
 
