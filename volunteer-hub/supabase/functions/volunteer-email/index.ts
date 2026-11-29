@@ -161,13 +161,17 @@ async function resolveAudience(db: DB, audience: Audience): Promise<{ recipients
     label = `${sh.event?.title ?? "Event"} · ${sh.role}`;
   } else throw new HttpError(400, "Unknown audience.");
   if (!shiftIds.length) return { recipients: [], label };
-  const { data, error } = await db.from("signups").select("volunteer:profiles(email, full_name)").in("shift_id", shiftIds);
+  const { data, error } = await db.from("signups").select("guest_name, guest_email, volunteer:profiles(email, full_name)").in("shift_id", shiftIds);
   if (error) throw error;
-  return {
-    recipients: dedupe(data.filter((r: { volunteer: unknown }) => r.volunteer)
-      .map((r: { volunteer: { email: string; full_name: string } }) => ({ email: r.volunteer.email, name: r.volunteer.full_name }))),
-    label,
-  };
+  return { recipients: dedupe(data.map(signupContact).filter(Boolean) as Recipient[]), label };
+}
+
+// A sign-up's contact: the volunteer's account, or the details a coordinator typed for a phone sign-up.
+// deno-lint-ignore no-explicit-any
+function signupContact(g: any): Recipient | null {
+  if (g.volunteer?.email) return { email: g.volunteer.email, name: g.volunteer.full_name };
+  if (g.guest_email) return { email: g.guest_email, name: g.guest_name };
+  return null;
 }
 
 function dedupe(list: Recipient[]) {
@@ -231,12 +235,12 @@ async function sendReminders(db: DB, req: Request) {
   const byId = new Map(shifts.filter((s: { event: { is_published: boolean } | null }) => s.event?.is_published).map((s: { id: string }) => [s.id, s]));
   if (!byId.size) return { sent: 0, failed: 0 };
   const { data: signups, error: e2 } = await db.from("signups")
-    .select("id, shift_id, volunteer:profiles(email, full_name)")
+    .select("id, shift_id, guest_name, guest_email, volunteer:profiles(email, full_name)")
     .in("shift_id", [...byId.keys()])
     .is("reminder_sent_at", null);
   if (e2) throw e2;
   // deno-lint-ignore no-explicit-any
-  const todo = signups.filter((g: any) => g.volunteer?.email);
+  const todo = signups.filter((g: any) => signupContact(g));
   // deno-lint-ignore no-explicit-any
   const messages = todo.map((g: any) => {
     // deno-lint-ignore no-explicit-any
@@ -244,10 +248,11 @@ async function sendReminders(db: DB, req: Request) {
     const details: [string, string][] = [["Role", s.role], ["When", fmtWhen(s.starts_at, s.ends_at)]];
     if (s.event.location) details.push(["Where", s.event.location]);
     if (s.notes) details.push(["Note", s.notes]);
+    const who = signupContact(g)!;
     return {
-      to: g.volunteer.email,
+      to: who.email,
       subject: `Reminder: ${s.event.title} is coming up`,
-      ...render(g.volunteer.full_name, [
+      ...render(who.name, [
         `This is a friendly reminder that you're volunteering at ${s.event.title} soon. We're looking forward to seeing you!`,
         "Can't make it anymore? Please cancel in the Volunteer Hub so we can find a replacement.",
       ], details),

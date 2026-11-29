@@ -12,6 +12,14 @@
   const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const ORIENT = cfg.orientationLabel || "Orientation";
   const BGCHECK = cfg.backgroundCheckLabel || "Background check";
+  const svg = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICON = {
+    clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+    pin: svg('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
+    phone: svg('<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>'),
+    check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+    play: svg('<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z"/>'),
+  };
   const fmtDate = (iso, o) => new Date(iso).toLocaleDateString(undefined, o || { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   const fmtRange = (a, b) => {
@@ -100,9 +108,9 @@
   // ---------- navigation ----------
   function renderNav() {
     const item = (view, label) => `<button type="button" data-action="go" data-view="${view}" ${S.view === view || (view === "admin-events" && ["admin-edit", "admin-roster"].includes(S.view)) ? 'aria-current="page"' : ""}>${label}</button>`;
-    let html = item("events", "Opportunities") + item("calendar", "Calendar") + item("notices", "Notices");
+    let html = item("home", "Home") + item("events", "Find a shift") + item("calendar", "Calendar") + item("notices", "News");
     if (S.session) {
-      html += item("my", "My shifts") + item("profile", onboarded() ? "My profile" : "Get started");
+      html += item("my", "My shifts") + item("profile", onboarded() ? "My profile" : "Finish signing up");
       if (isAdmin()) html += `<span class="sep" aria-hidden="true"></span>` + item("admin-events", "Manage events") + item("admin-volunteers", "Volunteers") + item("admin-email", "Email");
       html += `<button type="button" data-action="signout" title="${h(S.session.user.email)}">Sign out</button>`;
     } else {
@@ -115,8 +123,10 @@
     const needsAuth = ["my", "profile"].includes(view);
     const needsAdmin = view.startsWith("admin");
     if (needsAuth && !S.session) view = "signin";
-    if (needsAdmin && !isAdmin()) view = "events";
+    if (needsAdmin && !isAdmin()) view = "home";
+    if (!VIEWS[view]) view = "home";
     S.view = view;
+    $app.classList.toggle("is-home", view === "home");
     try { sessionStorage.setItem("vh:view", view); } catch {}
     renderNav();
     $app.innerHTML = `<p class="muted">Loading…</p>`;
@@ -182,10 +192,105 @@
   // ---------- views ----------
   const VIEWS = {};
 
-  VIEWS.events = async () => {
+  // ----- home -----
+  VIEWS.home = async () => {
     await loadOpportunities();
     const pin = await sb.from("announcements").select("*").eq("pinned", true).order("created_at", { ascending: false }).limit(1);
     const pinned = pin.data?.[0];
+    let next = null, hasAny = false;
+    if (S.session) {
+      const r = await sb.from("signups").select("id, shift:shifts(id, role, starts_at, ends_at, event:events(title, location))").eq("volunteer_id", S.session.user.id);
+      const rows = (r.data || []).filter((x) => x.shift && x.shift.event);
+      hasAny = rows.length > 0;
+      next = rows.filter((x) => new Date(x.shift.ends_at) >= new Date()).sort((a, b) => new Date(a.shift.starts_at) - new Date(b.shift.starts_at))[0] || null;
+    }
+    const p = S.profile || {};
+    const cleared = p.orientation_completed && (p.background_check === "cleared" || p.background_check === "not required");
+    const steps = [
+      { title: "Watch the information session", text: "Learn how Good Hope works and what volunteers do.", done: false,
+        action: cfg.infoVideoUrl ? `<a class="btn quiet" href="${h(safeUrl(cfg.infoVideoUrl))}" target="_blank" rel="noopener">${ICON.play}Watch the video</a>` : "" },
+      { title: "Create your account and profile", text: "About 5 minutes: your contact details, interests, an emergency contact and our volunteer agreement.", done: onboarded(),
+        action: onboarded() ? "" : `<button class="btn" data-action="go" data-view="${S.session ? "profile" : "signin"}">${S.session ? "Finish my profile" : "Get started"}</button>` },
+      { title: `${BGCHECK} and ${ORIENT.toLowerCase()}`, text: "After you create your profile, we'll contact you to complete a background check form and meet our volunteer coordinator.", done: !!cleared, action: "" },
+      { title: "Choose your shifts", text: "Sign up online in a few taps, or call us and we'll do it for you.", done: hasAny,
+        action: `<button class="btn quiet" data-action="go" data-view="events">See open shifts</button>` },
+    ];
+    const upcoming = S.events.slice(0, 2);
+    const heroImg = safeUrl(cfg.heroImage) || (/^(assets\/|data:image\/)/.test(cfg.heroImage || "") ? cfg.heroImage : "");
+    const first = (p.full_name || "").split(" ")[0];
+
+    $app.innerHTML = `<div class="home">
+      <section class="home-hero" ${heroImg ? `style="--hero-img:url('${h(heroImg)}')"` : ""}>
+        <div class="home-hero-in">
+          <h1>${h(cfg.heroTitle || "Volunteer with us")}</h1>
+          <p>${h(cfg.heroText || cfg.tagline || "")}</p>
+          <div class="row">
+            <button class="btn lg light" data-action="go" data-view="events">Find a shift</button>
+            ${S.session ? "" : `<button class="btn lg outline-light" data-action="scroll" data-target="how">How to get started</button>`}
+          </div>
+          ${cfg.phone ? `<p class="hero-phone">${ICON.phone}<span>Questions? Call <strong class="num">${h(cfg.phone)}</strong></span></p>` : ""}
+        </div>
+      </section>
+
+      <div class="wrap-in stack-xl">
+        ${S.session && next ? `<section class="welcome card">
+            <div><p class="muted">Welcome back${first ? ", " + h(first) : ""}. Your next shift:</p>
+              <h2>${h(next.shift.event.title)} · ${h(next.shift.role)}</h2>
+              <div class="meta"><span>${ICON.clock}${h(fmtRange(next.shift.starts_at, next.shift.ends_at))}</span>${next.shift.event.location ? `<span>${ICON.pin}${h(next.shift.event.location)}</span>` : ""}</div></div>
+            <div class="row"><button class="btn" data-action="go" data-view="my">My shifts</button>
+              <a class="btn quiet" target="_blank" rel="noopener" href="${h(gcalLink(`${next.shift.event.title} (${next.shift.role})`, next.shift.starts_at, next.shift.ends_at, next.shift.event.location, "Volunteer shift with " + (cfg.orgName || "")))}">Add to calendar</a></div>
+          </section>` : ""}
+        ${S.session && !onboarded() ? `<div class="banner"><div><strong>Finish your volunteer profile</strong><p class="small">It takes about 5 minutes, and you'll need it before you can sign up for a shift.</p></div>
+          <button class="btn" data-action="go" data-view="profile">Finish my profile</button></div>` : ""}
+        ${pinned ? `<section class="notice-pin"><span class="eyebrow">News · ${h(fmtDate(pinned.created_at, { month: "short", day: "numeric" }))}</span>
+          <strong>${h(pinned.title)}</strong>${pinned.body ? `<p class="desc">${h(pinned.body.length > 280 ? pinned.body.slice(0, 280) + "…" : pinned.body)}</p>` : ""}
+          <button class="linkish small" data-action="go" data-view="notices">All news</button></section>` : ""}
+
+        ${cfg.impact?.items?.length ? `<section class="impact" aria-label="Our impact">
+          ${cfg.impact.items.map(([n, l]) => `<div><b class="num">${h(n)}</b><span>${h(l)}</span></div>`).join("")}
+          ${cfg.impact.source ? `<p class="small muted impact-src">${h(cfg.impact.source)}</p>` : ""}
+        </section>` : ""}
+
+        <section id="how" class="stack">
+          <h2 class="section-title">How to get started</h2>
+          <ol class="how">
+            ${steps.map((st, i) => `<li class="${S.session && st.done ? "done" : ""}">
+              <span class="how-n" aria-hidden="true">${S.session && st.done ? ICON.check : i + 1}</span>
+              <div class="stack" style="gap:6px"><h3>${h(st.title)}${S.session && st.done ? ` <span class="sr">(done)</span>` : ""}</h3><p class="muted">${h(st.text)}</p>${st.action ? `<div>${st.action}</div>` : ""}</div>
+            </li>`).join("")}
+          </ol>
+        </section>
+
+        ${cfg.roles?.length ? `<section class="stack">
+          <h2 class="section-title">Ways to help</h2>
+          <div class="roles">${cfg.roles.map((r) => `<article class="role">
+            <h3>${h(r.title)}</h3><p>${h(r.text)}</p>
+            <dl>${r.when ? `<dt>When</dt><dd>${h(r.when)}</dd>` : ""}${r.where ? `<dt>Where</dt><dd>${h(r.where)}</dd>` : ""}</dl>
+          </article>`).join("")}</div>
+        </section>` : ""}
+
+        <section class="stack">
+          <div class="spread"><h2 class="section-title">Coming up</h2>
+            <div class="row"><button class="btn quiet" data-action="go" data-view="calendar">Calendar</button><button class="btn" data-action="go" data-view="events">See all shifts</button></div></div>
+          ${upcoming.length ? upcoming.map(eventCard).join("") : `<div class="empty"><p>New dates are posted regularly. Check back soon${cfg.phone ? ` or call ${h(cfg.phone)}` : ""}.</p></div>`}
+        </section>
+
+        <div class="two-col">
+          ${cfg.firstShiftTips?.length ? `<section class="stack">
+            <h2 class="section-title">Your first shift</h2>
+            <ul class="ticks">${cfg.firstShiftTips.map((t) => `<li>${ICON.check}<span>${h(t)}</span></li>`).join("")}</ul>
+          </section>` : ""}
+          ${cfg.faq?.length ? `<section class="stack">
+            <h2 class="section-title">Questions</h2>
+            <div class="faq">${cfg.faq.map(([q, a]) => `<details><summary>${h(q)}</summary><p>${h(a)}</p></details>`).join("")}</div>
+          </section>` : ""}
+        </div>
+      </div>
+    </div>`;
+  };
+
+  VIEWS.events = async () => {
+    await loadOpportunities();
     const cats = [...new Set(S.events.map((e) => e.category).filter(Boolean))].sort();
     const list = S.events.filter((e) => !S.category || e.category === S.category);
     const banner = S.session && !onboarded()
@@ -193,13 +298,10 @@
           <button class="btn" data-action="go" data-view="profile">Complete profile</button></div>` : "";
     $app.innerHTML = `<div class="stack-lg">
       <section class="hero">
-        <span class="eyebrow">Volunteer opportunities</span>
-        <h1>${h(cfg.tagline || "Find a way to help")}</h1>
-        <p>Pick an event below and choose the shift that fits your schedule. ${S.session ? "" : "You'll create a free volunteer account the first time you sign up."}</p>
+        <h1>Find a shift</h1>
+        <p>Choose an event, then the shift that fits your schedule. ${S.session ? "" : "The first time you sign up, you'll create a free volunteer account."}</p>
+        ${helpLine()}
       </section>
-      ${pinned ? `<div class="notice-pin"><span class="eyebrow">Notice · ${h(fmtDate(pinned.created_at, { month: "short", day: "numeric" }))}</span>
-          <strong>${h(pinned.title)}</strong>${pinned.body ? `<p class="desc">${h(pinned.body.length > 280 ? pinned.body.slice(0, 280) + "…" : pinned.body)}</p>` : ""}
-          <button class="linkish small" data-action="go" data-view="notices">All notices</button></div>` : ""}
       ${banner}
       ${cats.length > 1 ? `<div class="row"><label class="row" style="font-weight:400">Show
         <select id="cat-filter" data-change="category" style="width:auto">
@@ -222,7 +324,7 @@
       <div class="event-body">
         <div class="row">${ev.category ? `<span class="chip">${h(ev.category)}</span>` : ""}</div>
         <h2>${h(ev.title)}</h2>
-        <div class="meta"><span>🕒 ${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>📍 ${h(ev.location)}</span>` : ""}</div>
+        <div class="meta"><span>${ICON.clock}${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>${ICON.pin}${h(ev.location)}</span>` : ""}</div>
         ${ev.description ? `<p class="desc">${h(ev.description)}</p>` : ""}
         <div class="shifts">
           ${shifts.length ? shifts.map((s) => shiftRow(s, ev)).join("") : `<p class="muted small">Shifts for this event will be posted soon.</p>`}
@@ -251,18 +353,29 @@
       <div>${action}</div></div>`;
   }
 
+  function helpLine() {
+    return cfg.phone ? `<p class="help-line">${ICON.phone}<span>Prefer to talk to someone? Call <strong class="num">${h(cfg.phone)}</strong> and we'll sign you up.</span></p>` : "";
+  }
+
   VIEWS.signin = async () => {
-    if (S.session) return go("events");
-    $app.innerHTML = `<div class="card stack" style="max-width:520px;margin-inline:auto">
-      <span class="eyebrow">Sign in or join</span>
-      <h1>Volunteer with ${h(cfg.orgName || "us")}</h1>
-      <p class="muted">Enter your email and we'll send you a secure sign-in link. No password needed. New here? The same link creates your account.</p>
-      ${S.pendingShift ? `<p class="panel small">After you sign in, finish your profile and you can claim the shift you picked.</p>` : ""}
+    if (S.session) return go("home");
+    $app.innerHTML = `<div class="card stack signin">
+      <h1>Sign in or create your account</h1>
+      <p>Enter your email address. We'll send you an email with a sign-in link and a 6-digit code. There's no password to remember.</p>
+      ${S.pendingShift ? `<p class="panel small">After you sign in and finish your profile, we'll save the shift you picked.</p>` : ""}
       <form data-form="signin" class="stack">
-        <label for="signin-email">Email address<input id="signin-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label>
-        <button class="btn" type="submit">Email me a sign-in link</button>
+        <label for="signin-email">Your email address<input id="signin-email" name="email" type="email" autocomplete="email" required placeholder="name@example.com"></label>
+        <button class="btn lg" type="submit">Continue</button>
       </form>
-      <div id="signin-sent" hidden class="panel"><strong>Check your inbox.</strong> <span class="muted">Open the link we sent on this device to finish signing in. It can take a minute to arrive; check spam if you don't see it.</span></div>
+      <div id="signin-sent" hidden class="stack">
+        <div class="panel"><strong>Check your email.</strong> We sent a message to <strong id="sent-to"></strong>. Tap the button in that email, or type the 6-digit code below.</div>
+        <form data-form="code" class="stack">
+          <label for="signin-code">6-digit code<input id="signin-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" required class="code-input"></label>
+          <button class="btn lg" type="submit">Sign in</button>
+        </form>
+        <p class="small muted">Nothing yet? It can take a minute, so check your spam or junk folder too. <button type="button" class="linkish" data-action="signin-restart">Use a different email</button></p>
+      </div>
+      ${helpLine()}
     </div>`;
   };
 
@@ -279,7 +392,6 @@
 
     $app.innerHTML = `<div class="stack-lg" style="max-width:820px">
       <section class="hero">
-        <span class="eyebrow">${done ? "Your volunteer profile" : "Volunteer onboarding"}</span>
         <h1>${done ? `Hi ${h((p.full_name || "").split(" ")[0] || "there")}` : "Welcome! Let's get you set up"}</h1>
         <p>${done ? "Keep your details up to date so our coordinators can reach you." : "Four short steps. Your answers help us match you with the right roles and keep everyone safe."}</p>
       </section>
@@ -424,12 +536,23 @@
     const upcoming = rows.filter((r) => new Date(r.shift.ends_at) >= now);
     const past = rows.filter((r) => new Date(r.shift.ends_at) < now).reverse();
     const served = past.filter((r) => r.checked_in).reduce((t, r) => t + hours(r.shift.starts_at, r.shift.ends_at), 0);
+    S._myRows = rows;
+
+    // "Sign up again": upcoming shifts for the same events and roles this volunteer has done before.
+    await loadOpportunities();
+    const keyOf = (title, role) => title + "\u0000" + role;
+    const done = new Set(rows.map((r) => keyOf(r.shift.event.title, r.shift.role)));
+    const evById = Object.fromEntries(S.events.map((e) => [e.id, e]));
+    const again = S.shifts.filter((sh) => {
+      const ev = evById[sh.event_id];
+      return ev && done.has(keyOf(ev.title, sh.role)) && !S.mine.has(sh.id) && new Date(sh.starts_at) > now && (S.fill[sh.id] || 0) < sh.capacity;
+    }).sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at)).slice(0, 8);
 
     const card = (r, isPast) => `<div class="shift ${isPast ? "" : "mine"}">
       <div class="stack" style="gap:4px">
         <span class="shift-title">${h(r.shift.event.title)} · ${h(r.shift.role)}</span>
         <span class="small muted num">${h(fmtRange(r.shift.starts_at, r.shift.ends_at))}</span>
-        ${r.shift.event.location ? `<span class="small muted">📍 ${h(r.shift.event.location)}</span>` : ""}
+        ${r.shift.event.location ? `<span class="small muted">${ICON.pin}${h(r.shift.event.location)}</span>` : ""}
         ${r.shift.notes ? `<span class="small muted">${h(r.shift.notes)}</span>` : ""}
       </div>
       <div class="row">${isPast
@@ -438,18 +561,67 @@
            <button class="btn sm quiet" data-action="cancel-shift" data-id="${r.shift.id}">Cancel</button>`}</div></div>`;
 
     $app.innerHTML = `<div class="stack-lg">
-      <section class="hero"><span class="eyebrow">My shifts</span><h1>Your volunteer schedule</h1></section>
+      <section class="hero"><h1>Your volunteer schedule</h1></section>
       <div class="stats">
         <div class="stat"><span class="muted small">Upcoming shifts</span><b>${upcoming.length}</b></div>
         <div class="stat"><span class="muted small">Shifts completed</span><b>${past.filter((r) => r.checked_in).length}</b></div>
         <div class="stat"><span class="muted small">Hours served</span><b>${served % 1 ? served.toFixed(1) : served}</b></div>
       </div>
+      ${again.length ? `<section class="stack again"><div class="spread"><h2>Sign up again</h2>
+          ${again.length > 1 ? `<button class="btn" data-action="signup-many" data-ids="${again.map((x) => x.id).join(",")}">Sign me up for all ${again.length}</button>` : ""}</div>
+        <p class="muted">Upcoming dates for the shifts you've done before.</p>
+        <div class="shifts">${again.map((sh) => { const ev = evById[sh.event_id]; return `<div class="shift">
+          <div class="stack" style="gap:4px"><span class="shift-title">${h(ev.title)} · ${h(sh.role)}</span>
+            <span class="small muted num">${h(fmtRange(sh.starts_at, sh.ends_at))}</span>
+            <span class="small muted num">${sh.capacity - (S.fill[sh.id] || 0)} of ${sh.capacity} spots open</span></div>
+          <div><button class="btn sm" data-action="signup" data-id="${sh.id}">Sign up</button></div></div>`; }).join("")}</div>
+      </section>` : ""}
       <section class="stack"><h2>Coming up</h2>
         ${upcoming.length ? `<div class="shifts">${upcoming.map((r) => card(r, false)).join("")}</div>`
-          : `<div class="empty"><p>You haven't signed up for anything yet.</p><p style="margin-top:12px"><button class="btn" data-action="go" data-view="events">Browse opportunities</button></p></div>`}
+          : `<div class="empty"><p>You haven't signed up for anything yet.</p><p style="margin-top:12px"><button class="btn" data-action="go" data-view="events">Find a shift</button></p></div>`}
       </section>
-      ${past.length ? `<section class="stack"><h2>Past shifts</h2><div class="shifts">${past.map((r) => card(r, true)).join("")}</div></section>` : ""}
+      ${past.length ? `<section class="stack"><div class="spread"><h2>Past shifts</h2>
+          <button class="btn quiet" data-action="go" data-view="hours">Print my hours</button></div>
+        <div class="shifts">${past.map((r) => card(r, true)).join("")}</div></section>` : ""}
     </div>`;
+  };
+
+  async function signupMany(ids) {
+    let ok = 0, failed = 0;
+    for (const id of ids) {
+      const { error } = await sb.rpc("sign_up_for_shift", { p_shift: id });
+      if (error) failed++;
+      else { ok++; callEmail({ type: "confirmation", shift_id: id }).catch(() => {}); }
+    }
+    toast(`Signed up for ${ok} shift${ok === 1 ? "" : "s"}${failed ? `. ${failed} had just filled up.` : ". Thank you!"}`, !!failed && !ok);
+    go(S.view, { keepScroll: true });
+  }
+
+  // Printable record of attended shifts, for school or community-service hours.
+  VIEWS.hours = async () => {
+    if (!S._myRows) {
+      const { data, error } = await sb.from("signups").select("id, checked_in, shift:shifts(id, role, starts_at, ends_at, event:events(title, location))").eq("volunteer_id", S.session.user.id);
+      if (error) throw error;
+      S._myRows = data.filter((r) => r.shift && r.shift.event);
+    }
+    const rows = S._myRows.filter((r) => r.checked_in && new Date(r.shift.ends_at) < new Date())
+      .sort((a, b) => new Date(a.shift.starts_at) - new Date(b.shift.starts_at));
+    const total = rows.reduce((t, r) => t + hours(r.shift.starts_at, r.shift.ends_at), 0);
+    const fmtH = (x) => (Math.round(x * 10) / 10).toString();
+    $app.innerHTML = `<div class="stack-lg hours-record">
+      <div class="row no-print"><button class="btn quiet" data-action="go" data-view="my">Back to my shifts</button><button class="btn" data-action="print">Print or save as PDF</button></div>
+      <div class="card stack">
+        <div class="spread"><div><h1>Volunteer hours record</h1><p class="muted">${h(cfg.orgName || "")}${cfg.address ? " · " + h(cfg.address) : ""}</p></div>
+          <img src="assets/goodhope-logo.png" alt="" width="72" height="72" class="record-logo"></div>
+        <div class="kv"><div><span>Volunteer</span>${h(S.profile?.full_name || S.session.user.email)}</div><div><span>Email</span>${h(S.session.user.email)}</div>
+          <div><span>Total hours</span><strong class="num">${fmtH(total)}</strong></div><div><span>Printed</span>${h(fmtDate(new Date().toISOString()))}</div></div>
+        ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Activity</th><th>Role</th><th>Time</th><th>Hours</th></tr></thead><tbody>
+          ${rows.map((r) => `<tr><td class="num">${h(fmtDate(r.shift.starts_at))}</td><td>${h(r.shift.event.title)}</td><td>${h(r.shift.role)}</td>
+            <td class="num">${h(fmtTime(r.shift.starts_at))}–${h(fmtTime(r.shift.ends_at))}</td><td class="num">${fmtH(hours(r.shift.starts_at, r.shift.ends_at))}</td></tr>`).join("")}
+          <tr class="total"><td colspan="4"><strong>Total</strong></td><td class="num"><strong>${fmtH(total)}</strong></td></tr></tbody></table></div>`
+          : `<p class="muted">No hours recorded yet. Hours are added when a coordinator checks you in at a shift.</p>`}
+        <p class="small muted">Hours are recorded when a coordinator checks the volunteer in. For a signed letter, contact ${h(cfg.contactEmail || "us")}${cfg.phone ? " or " + h(cfg.phone) : ""}.</p>
+      </div></div>`;
   };
 
   async function signup(shiftId) {
@@ -495,7 +667,7 @@
         </div></td></tr>`;
     }).join("");
     $app.innerHTML = `<div class="stack-lg">
-      <div class="spread"><div class="hero"><span class="eyebrow">Admin</span><h1>Manage events</h1></div>
+      <div class="spread"><div class="hero"><h1>Manage events</h1></div>
         <button class="btn" data-action="new-event">+ New event</button></div>
       <div class="row">
         <button class="btn sm ${S.adminShowPast ? "quiet" : ""}" data-action="admin-past" data-past="0">Upcoming</button>
@@ -633,19 +805,19 @@
     const id = S.rosterEvent;
     const [evR, shR] = await Promise.all([
       sb.from("events").select("*").eq("id", id).single(),
-      sb.from("shifts").select("*, signups(id, checked_in, created_at, volunteer:profiles(id, full_name, email, phone, orientation_completed, emergency_name, emergency_phone))").eq("event_id", id).order("starts_at"),
+      sb.from("shifts").select("*, signups(id, checked_in, created_at, guest_name, guest_phone, guest_email, volunteer:profiles(id, full_name, email, phone, orientation_completed, emergency_name, emergency_phone))").eq("event_id", id).order("starts_at"),
     ]);
     if (evR.error) throw evR.error;
     if (shR.error) throw shR.error;
     const ev = evR.data, shifts = shR.data;
     const everyone = shifts.flatMap((s) => s.signups.map((g) => ({ ...g, shift: s })));
     S._roster = { ev, everyone };
-    const emails = [...new Set(everyone.map((g) => g.volunteer?.email).filter(Boolean))];
+    const emails = [...new Set(everyone.map((g) => g.volunteer?.email || g.guest_email).filter(Boolean))];
 
     $app.innerHTML = `<div class="stack-lg">
       <div class="hero"><button class="linkish small" data-action="go" data-view="admin-events" style="justify-self:start">← All events</button>
-        <span class="eyebrow">Roster</span><h1>${h(ev.title)}</h1>
-        <div class="meta"><span>🕒 ${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>📍 ${h(ev.location)}</span>` : ""}</div></div>
+        <h1>${h(ev.title)}</h1>
+        <div class="meta"><span>${ICON.clock}${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>${ICON.pin}${h(ev.location)}</span>` : ""}</div></div>
       <div class="row">
         <button class="btn sm" data-action="copy-emails" data-emails="${h(emails.join(", "))}" ${emails.length ? "" : "disabled"}>Copy all ${emails.length} email${emails.length === 1 ? "" : "s"}</button>
         <button class="btn sm quiet" data-action="email-event" data-id="${ev.id}" ${everyone.length ? "" : "disabled"}>Email these volunteers</button>
@@ -658,12 +830,19 @@
         ${s.signups.length ? `<div class="table-wrap"><table><thead><tr><th>Checked in</th><th>Name</th><th>Email</th><th>Phone</th><th>Emergency contact</th><th>${h(ORIENT)}</th><th></th></tr></thead><tbody>
           ${s.signups.map((g) => `<tr>
             <td><input type="checkbox" aria-label="Checked in" data-change="checkin" data-id="${g.id}" ${g.checked_in ? "checked" : ""}></td>
-            <td><strong>${h(g.volunteer?.full_name || "(no name)")}</strong></td>
-            <td>${h(g.volunteer?.email)}</td><td class="num">${h(g.volunteer?.phone)}</td>
+            <td><strong>${h(g.volunteer?.full_name || g.guest_name || "(no name)")}</strong>${g.volunteer ? "" : `<br><span class="chip off">Added by phone</span>`}</td>
+            <td>${h(g.volunteer?.email || g.guest_email)}</td><td class="num">${h(g.volunteer?.phone || g.guest_phone)}</td>
             <td class="small">${h(g.volunteer?.emergency_name)}${g.volunteer?.emergency_phone ? "<br>" + h(g.volunteer.emergency_phone) : ""}</td>
-            <td>${g.volunteer?.orientation_completed ? `<span class="chip ok">Done</span>` : `<span class="chip warn">Not yet</span>`}</td>
+            <td>${!g.volunteer ? `<span class="muted">—</span>` : g.volunteer.orientation_completed ? `<span class="chip ok">Done</span>` : `<span class="chip warn">Not yet</span>`}</td>
             <td><button class="btn sm danger" data-action="remove-signup" data-id="${g.id}">Remove</button></td></tr>`).join("")}
         </tbody></table></div>` : `<p class="muted small">No one has signed up yet.</p>`}
+        <details class="add-guest"><summary>Add someone who called or walked in</summary>
+          <form data-form="guest" data-shift="${s.id}" class="grid-3">
+            <label for="gn-${s.id}">Name<input id="gn-${s.id}" name="name" type="text" required></label>
+            <label for="gp-${s.id}">Phone<input id="gp-${s.id}" name="phone" type="tel"></label>
+            <label for="ge-${s.id}">Email <span class="hint">For reminders</span><input id="ge-${s.id}" name="email" type="email"></label>
+            <div><button class="btn" type="submit">Add to this shift</button></div>
+          </form></details>
       </section>`).join("") : `<div class="empty">This event has no shifts yet.</div>`}
     </div>`;
   };
@@ -694,7 +873,7 @@
     const needOrient = S.volunteers.filter((p) => p.onboarding_completed_at && !p.orientation_completed).length;
     const opt = (v, list) => list.map((o) => `<option ${o === v ? "selected" : ""}>${o}</option>`).join("");
     $app.innerHTML = `<div class="stack-lg">
-      <div class="hero"><span class="eyebrow">Admin</span><h1>Volunteers</h1></div>
+      <div class="hero"><h1>Volunteers</h1></div>
       <div class="stats">
         <div class="stat"><span class="muted small">Signed up</span><b>${total}</b></div>
         <div class="stat"><span class="muted small">Onboarding complete</span><b>${onb}</b></div>
@@ -792,7 +971,7 @@
     const sel = S.calEvents.find((e) => e.id === S.calSelected);
 
     $app.innerHTML = `<div class="stack-lg">
-      <div class="spread"><div class="hero"><span class="eyebrow">Calendar</span><h1>${h(monthLabel)}</h1></div>
+      <div class="spread"><div class="hero"><h1>${h(monthLabel)}</h1></div>
         <div class="row">
           <button class="btn sm quiet" data-action="cal-move" data-dir="-1" aria-label="Previous month">‹ Prev</button>
           <button class="btn sm quiet" data-action="cal-move" data-dir="0">Today</button>
@@ -827,7 +1006,7 @@
       </form>` : `<div><button class="btn" data-action="notice-new">+ New notice</button></div>`) : "";
 
     $app.innerHTML = `<div class="stack-lg" style="max-width:820px">
-      <div class="hero"><span class="eyebrow">Notices</span><h1>News for volunteers</h1>
+      <div class="hero"><h1>News for volunteers</h1>
         <p>Schedule changes, closures, needs and thank-yous from our coordinators.</p></div>
       ${composer}
       <div class="stack">${S.notices.length ? S.notices.map((x) => `<article class="card stack notice ${x.pinned ? "pinned" : ""}">
@@ -878,7 +1057,7 @@
     const kindLabel = { message: "Message", confirmation: "Sign-up confirmation", reminder: "Shift reminders" };
 
     $app.innerHTML = `<div class="stack-lg">
-      <div class="hero"><span class="eyebrow">Admin</span><h1>Email volunteers</h1>
+      <div class="hero"><h1>Email volunteers</h1>
         <p>Messages go out one by one, so volunteers never see each other's addresses. Replies come back to your organization's reply-to address.</p></div>
       <form data-form="email" class="card stack" style="max-width:820px" novalidate>
         <div class="grid-2">
@@ -1002,6 +1181,10 @@
         toast("Removed from shift"); return go("admin-roster", { keepScroll: true });
       }
       case "copy-emails": return copyText(el.dataset.emails);
+      case "signup-many": el.disabled = true; return signupMany(el.dataset.ids.split(","));
+      case "print": return window.print();
+      case "scroll": return document.getElementById(el.dataset.target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      case "signin-restart": return go("signin");
       case "email-event": S.emailPreset = { kind: "event", event_id: id }; return go("admin-email");
       case "cal-move": {
         const d = new Date(S.calYear, S.calMonth + Number(el.dataset.dir), 1);
@@ -1043,7 +1226,7 @@
         const { ev: e, everyone } = S._roster;
         return downloadCsv(`roster-${e.title.replace(/\W+/g, "-").toLowerCase()}.csv`, [
           ["Shift", "Shift start", "Name", "Email", "Phone", "Emergency contact", "Emergency phone", "Checked in"],
-          ...everyone.map((g) => [g.shift.role, new Date(g.shift.starts_at).toLocaleString(), g.volunteer?.full_name, g.volunteer?.email, g.volunteer?.phone, g.volunteer?.emergency_name, g.volunteer?.emergency_phone, g.checked_in ? "yes" : "no"]),
+          ...everyone.map((g) => [g.shift.role, new Date(g.shift.starts_at).toLocaleString(), g.volunteer?.full_name || g.guest_name, g.volunteer?.email || g.guest_email, g.volunteer?.phone || g.guest_phone, g.volunteer?.emergency_name, g.volunteer?.emergency_phone, g.checked_in ? "yes" : "no"]),
         ]);
       }
       case "vol-open": S.volOpen = S.volOpen === id ? null : id; return renderVolunteers();
@@ -1107,8 +1290,27 @@
       const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
       btn.disabled = false;
       if (error) return toast(errMsg(error), true);
+      S.signinEmail = email;
       form.hidden = true;
+      document.getElementById("sent-to").textContent = email;
       document.getElementById("signin-sent").hidden = false;
+      document.getElementById("signin-code").focus();
+    }
+    if (kind === "code") {
+      const token = form.code.value.replace(/\s+/g, "");
+      const btn = form.querySelector("button"); btn.disabled = true;
+      const { error } = await sb.auth.verifyOtp({ email: S.signinEmail, token, type: "email" });
+      btn.disabled = false;
+      if (error) return toast(/expired|invalid/i.test(error.message || "") ? "That code didn't work. Use the code from the newest email, or start again for a new one." : errMsg(error), true);
+      return;
+    }
+    if (kind === "guest") {
+      const row = { shift_id: form.dataset.shift, volunteer_id: null, guest_name: form.name.value.trim(), guest_phone: form.phone.value.trim(), guest_email: form.email.value.trim() };
+      if (!row.guest_name) return form.reportValidity();
+      const { error } = await sb.from("signups").insert(row);
+      if (error) return toast(errMsg(error), true);
+      toast(`${row.guest_name} added to the shift`);
+      return go("admin-roster", { keepScroll: true });
     }
     if (kind === "profile") return saveProfile(form, ev.submitter?.dataset.submit === "finish");
     if (kind === "event") return saveEvent(form);
@@ -1123,18 +1325,18 @@
     try { await loadProfile(); } catch (e) { console.error(e); }
     if (!booted) {
       booted = true;
-      let start = "events";
+      let start = "home";
       try {
-        start = sessionStorage.getItem("vh:view") || "events";
+        start = sessionStorage.getItem("vh:view") || "home";
         const pending = localStorage.getItem("vh:pending");
         if (pending && session) { S.pendingShift = pending; localStorage.removeItem("vh:pending"); }
       } catch {}
       if (session && !onboarded()) start = "profile";
-      if (start === "signin" && session) start = "events";
+      if (start === "signin" && session) start = "home";
       if (location.hash.includes("access_token") || location.hash.includes("error")) history.replaceState(null, "", location.pathname);
       return go(start);
     }
-    go(session ? (S.view === "signin" ? (onboarded() ? "events" : "profile") : S.view) : "events");
+    go(session ? (S.view === "signin" ? (S.pendingShift || !onboarded() ? (onboarded() ? "events" : "profile") : "home") : S.view) : "home");
   }
 
   sb.auth.getSession().then(({ data }) => onSession(data.session));

@@ -21,13 +21,58 @@ window.VOLUNTEER_HUB_CONFIG = {
     X: "https://twitter.com/goodhopeincorp",
   },
 
-  // Shown at the start of onboarding. Leave "" to hide.
+  // Shown at the start of onboarding and on the home page. Leave "" to hide.
   infoVideoUrl: "https://youtu.be/uFuB2ZKbmvY",
+
+  // ---------- Home page ----------
+  heroTitle: "Volunteer with Good Hope",
+  heroText: "Every pantry day, volunteers help feed about 250 families on the North Shore. Come for one shift or make it part of your month.",
+  heroImage: "assets/hero-volunteers.jpg",
+
+  // Numbers from "Good Hope Monthly Impact" on goodhopeinc.org. Update them when the website does.
+  impact: {
+    source: "Good Hope monthly impact, from goodhopeinc.org",
+    items: [
+      ["1,667", "people fed by the pantry each month"],
+      ["233", "families served each month"],
+      ["35", "volunteers involved"],
+      ["180", "volunteer hours given every week"],
+    ],
+  },
+
+  // "Ways to help" cards. Keep each one short.
+  roles: [
+    { title: "Food pantry", text: "Unload deliveries, sort and stock food, and hand out groceries to families.", when: "Thursdays, 1st and 3rd week of the month", where: "Calvary Christian Church, 47 Grove St, Lynnfield" },
+    { title: "Homeless outreach", text: "Cook a hot meal in the church kitchen, then serve it with blankets, clothing and hygiene kits.", when: "Saturdays; see the calendar for dates", where: "Lynnfield, then Lifebridge, 56 Margin St, Salem" },
+    { title: "Deliveries", text: "Bring groceries to seniors and shelters who can't come to the pantry.", when: "Arranged with the coordinator", where: "North Shore" },
+    { title: "Events", text: "Help at the Good Hope 5K for wells in Africa, the Night of Hope gala and food drives.", when: "A few times a year", where: "Varies" },
+  ],
+
+  // "Your first shift" tips. General guidance: adjust to how Good Hope runs things.
+  firstShiftTips: [
+    "Wear closed-toe shoes and clothes that can get a little dirty.",
+    "Arrive about 10 minutes early and check in with the coordinator on duty.",
+    "Bring a water bottle. Leave valuables at home or in your car.",
+    "No experience needed. We'll show you what to do and you'll work alongside regular volunteers.",
+    "Can't make it? Cancel in \"My shifts\" or call us, so someone else can take your spot.",
+  ],
+
+  // Frequently asked questions. Add Good Hope's age policy here when you have it, e.g.
+  // ["Is there a minimum age?", "Volunteers must be 16 or older. Under 18 must come with an adult."],
+  faq: [
+    ["Do I need any experience?", "No. Coordinators explain each task when you arrive, and you'll work alongside experienced volunteers."],
+    ["How long is a shift?", "Most shifts are 2 to 3 hours. You can sign up for one shift or come regularly; there's no minimum commitment."],
+    ["Why is there a background check and interview?", "We serve families, children and seniors, so every volunteer completes a background check and a short interview with our volunteer coordinator. We'll guide you through both after you create your profile."],
+    ["Can I sign up by phone instead?", "Yes. Call (781) 715-0203 and we'll add you to a shift."],
+    ["How do I sign in? I don't have a password.", "There's no password to remember. Enter your email and we'll send you a link and a 6-digit code. Tap the link, or type the code on the sign-in page."],
+    ["Can I come with my family, church or company?", "We'd love that. Email office@goodhopeinc.org with your group size and the dates you have in mind, and we'll find a good fit."],
+    ["I need volunteer hours for school or community service.", "Your hours are recorded each time a coordinator checks you in. Open \"My shifts\" and choose \"Print my hours\" for a record, or ask us for a signed letter."],
+  ],
 
   // Names for the two steps coordinators complete after a volunteer signs up.
   orientationLabel: "Interview",
   orientationTodo: "Our volunteer coordinator will contact you to set up a short interview. Please bring your driver's license.",
-  backgroundCheckLabel: "Background check (CORI)",
+  backgroundCheckLabel: "Background check",
   backgroundCheckTodo: "Print the background check form from goodhopeinc.org/volunteer, fill it in, and bring it to your interview.",
 
   // Choices shown on the onboarding form. Edit freely.

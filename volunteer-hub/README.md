@@ -12,7 +12,8 @@ Coordinators manage events, rosters, notices, email and volunteer records from t
 - Sign up for shifts, see open spots, cancel, add a shift to Google Calendar
 - Get an email confirmation when they sign up and a reminder the day before each shift
 - Read notices from coordinators, and choose whether to get announcement emails
-- See their upcoming and past shifts and total hours served
+- See their next shift on the home page, sign up again for the same roles in one tap, and print
+  a record of their hours for school or community service
 
 **What admins can do**
 - Create, edit, duplicate (one week later) and unpublish events, each with several shifts and a spot limit
@@ -20,6 +21,7 @@ Coordinators manage events, rosters, notices, email and volunteer records from t
 - See all volunteers, mark interviews and CORI background checks, set status, keep private notes
 - Post notices, pin one to the top of the Opportunities page, and optionally email it out
 - Email all volunteers, everyone signed up for an event, or one shift, and see what was sent
+- Add people who sign up by phone or walk in, without them needing an account
 - Copy email lists and download CSV files of rosters and volunteers
 
 Data rules are enforced in the database, not just the page. Volunteers can only see and edit their
@@ -69,8 +71,15 @@ Supabase's built-in email is for testing only and sends just a few sign-in email
 3. Sign-in emails: in Supabase open **Authentication → Emails → SMTP Settings**, turn on custom
    SMTP and enter Host `smtp.resend.com`, Port `465`, Username `resend`, Password: your API key,
    and a sender address on your verified domain.
-4. Optional: under **Authentication → Emails → Templates → Magic Link**, change the wording,
-   e.g. "Sign in to volunteer with Our Organization".
+4. **Add the 6-digit code to the sign-in email.** This helps volunteers who read email on their
+   phone but sign up on a computer. Open **Authentication → Emails → Templates → Magic Link** and
+   replace the message with:
+   ```html
+   <h2>Sign in to Good Hope Volunteer Hub</h2>
+   <p><a href="{{ .ConfirmationURL }}">Tap here to sign in</a></p>
+   <p>Or type this code on the sign-in page: <strong>{{ .Token }}</strong></p>
+   <p>If you didn't ask to sign in, you can ignore this email.</p>
+   ```
 
 Resend's free plan sends up to 100 emails a day and 3,000 a month. If you have more volunteers
 than that, its paid plan starts at about $20/month.
@@ -135,6 +144,17 @@ at events.
   already chosen.
 - Volunteers who turn off announcement emails in their profile still get confirmations, reminders
   and messages about events they signed up for.
+
+## Editing the home page
+Everything on the home page comes from `config.js`: the headline and photo (`heroTitle`,
+`heroText`, `heroImage`), the impact numbers (`impact`), the "Ways to help" cards (`roles`), the
+first-shift tips (`firstShiftTips`) and the questions (`faq`). Update the impact numbers when the
+main website does, and add Good Hope's age policy to `faq` (there's an example in the file).
+
+## Phone and walk-in sign-ups
+On an event's **Roster**, open **Add someone who called or walked in** under any shift. Enter a
+name (and a phone or email if you have them). They count toward the shift's spots, appear on the
+roster, and get the reminder email if you entered an email address. They don't need an account.
 
 ## Updating the site
 Edit the files and drag the folder onto Netlify again (**Deploys → drag and drop**). Volunteer

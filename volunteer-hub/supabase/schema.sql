@@ -69,10 +69,15 @@ create index shifts_event_idx on public.shifts(event_id);
 create table public.signups (
   id           uuid primary key default gen_random_uuid(),
   shift_id     uuid not null references public.shifts(id) on delete cascade,
-  volunteer_id uuid not null references public.profiles(id) on delete cascade,
+  -- Empty for people a coordinator signs up by phone (no account); the guest_ fields hold their details.
+  volunteer_id uuid references public.profiles(id) on delete cascade,
+  guest_name   text not null default '',
+  guest_phone  text not null default '',
+  guest_email  text not null default '',
   checked_in   boolean not null default false,
   created_at   timestamptz not null default now(),
-  unique (shift_id, volunteer_id)
+  unique (shift_id, volunteer_id),
+  check (volunteer_id is not null or guest_name <> '')
 );
 create index signups_volunteer_idx on public.signups(volunteer_id);
 
