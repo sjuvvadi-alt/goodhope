@@ -1,13 +1,14 @@
 # Volunteer Hub
 
-A simple public website where volunteers sign up, complete onboarding and claim event shifts.
+Good Hope Inc.'s volunteer website, where volunteers sign up, complete onboarding and claim event shifts.
 Coordinators manage events, rosters, notices, email and volunteer records from the same site.
 
 **What volunteers can do**
 - Browse upcoming opportunities and a month-by-month calendar without an account
 - Sign in with an emailed link (no passwords to forget)
 - Complete a 4-step onboarding form: contact details, interests and availability, emergency
-  contact, code of conduct and an e-signed waiver
+  contact, code of conduct and an e-signed waiver. It links to Good Hope's information video and
+  shows what's left: the CORI background check and the interview with a coordinator
 - Sign up for shifts, see open spots, cancel, add a shift to Google Calendar
 - Get an email confirmation when they sign up and a reminder the day before each shift
 - Read notices from coordinators, and choose whether to get announcement emails
@@ -16,7 +17,7 @@ Coordinators manage events, rosters, notices, email and volunteer records from t
 **What admins can do**
 - Create, edit, duplicate (one week later) and unpublish events, each with several shifts and a spot limit
 - See each event's roster with phone and emergency contacts, check people in, remove sign-ups
-- See all volunteers, mark orientation and background checks, set status, keep private notes
+- See all volunteers, mark interviews and CORI background checks, set status, keep private notes
 - Post notices, pin one to the top of the Opportunities page, and optionally email it out
 - Email all volunteers, everyone signed up for an event, or one shift, and see what was sent
 - Copy email lists and download CSV files of rosters and volunteers
@@ -42,8 +43,10 @@ You need three free accounts: **Supabase** (database and sign-in), **Netlify** (
 1. In Supabase open **Project Settings → API** (on newer projects, **API Keys**).
 2. Copy the **Project URL** and the **anon public** key (or **publishable** key) into `config.js`
    (`supabaseUrl` and `supabaseAnonKey`). This key is safe to publish.
-3. While in `config.js`, set your `orgName`, `contactEmail`, interest list, code of conduct and
-   **waiver text**. Have someone qualified review the waiver wording.
+3. `config.js` is already filled in with Good Hope's name, address, phone, email, pantry hours,
+   social links, information video, volunteer roles and code of conduct (taken from
+   goodhopeinc.org). Check them, and replace the **waiver text**, which is placeholder wording:
+   have someone qualified review it.
 
 ### 3. Put the site online
 1. Go to <https://app.netlify.com/drop> and drag the whole `volunteer-hub` folder onto the page.

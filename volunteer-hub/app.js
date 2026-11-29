@@ -10,6 +10,8 @@
 
   // ---------- small helpers ----------
   const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ORIENT = cfg.orientationLabel || "Orientation";
+  const BGCHECK = cfg.backgroundCheckLabel || "Background check";
   const fmtDate = (iso, o) => new Date(iso).toLocaleDateString(undefined, o || { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   const fmtRange = (a, b) => {
@@ -56,8 +58,12 @@
   // ---------- setup check ----------
   document.getElementById("org-name").textContent = cfg.orgName || "Volunteer Hub";
   document.title = `Volunteer Hub · ${cfg.orgName || ""}`.replace(/ · $/, "");
-  document.getElementById("footer").innerHTML =
-    `<p>${h(cfg.orgName || "")}${cfg.contactEmail ? ` · Questions? <a href="mailto:${h(cfg.contactEmail)}">${h(cfg.contactEmail)}</a>` : ""}</p>`;
+  const safeUrl = (u) => (/^https:\/\//.test(u || "") ? u : "");
+  document.getElementById("footer").innerHTML = `
+    <div><strong>${h(cfg.orgName || "")}</strong>${cfg.address ? `<div>${h(cfg.address)}</div>` : ""}${cfg.pantryHours ? `<div>${h(cfg.pantryHours)}</div>` : ""}</div>
+    <div><strong>Questions?</strong>${cfg.contactEmail ? `<div><a href="mailto:${h(cfg.contactEmail)}">${h(cfg.contactEmail)}</a></div>` : ""}${cfg.phone ? `<div>${h(cfg.phone)}</div>` : ""}${safeUrl(cfg.website) ? `<div><a href="${h(cfg.website)}" target="_blank" rel="noopener">${h(cfg.website.replace(/^https:\/\//, ""))}</a></div>` : ""}</div>
+    ${cfg.social && Object.keys(cfg.social).length ? `<div><strong>Follow us</strong><div class="social">${Object.entries(cfg.social).filter(([, u]) => safeUrl(u)).map(([n, u]) => `<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div></div>` : ""}
+    <p class="fine">${h(cfg.orgName || "")} is a 501(c)(3) nonprofit organization.</p>`;
 
   if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase) {
     $app.innerHTML = `<div class="card stack" style="max-width:640px">
@@ -277,6 +283,8 @@
         <h1>${done ? `Hi ${h((p.full_name || "").split(" ")[0] || "there")}` : "Welcome! Let's get you set up"}</h1>
         <p>${done ? "Keep your details up to date so our coordinators can reach you." : "Four short steps. Your answers help us match you with the right roles and keep everyone safe."}</p>
       </section>
+      ${!done && cfg.infoVideoUrl ? `<div class="panel row" style="justify-content:space-between"><span><strong>New to ${h(cfg.orgName || "us")}?</strong> Start by watching our short information session about how we work and what volunteers do.</span>
+        <a class="btn sm ghost" href="${h(cfg.infoVideoUrl)}" target="_blank" rel="noopener">Watch the video</a></div>` : ""}
       ${done ? statusPanel(p) : ""}
       <ol class="steps" aria-label="Onboarding steps">${STEPS.map((t, i) => `<li><button type="button" data-action="step" data-step="${i}" ${i === S.step ? 'aria-current="step"' : ""} class="${i < S.step || done ? "done" : ""}"><span class="n">${done || i < S.step ? "✓" : i + 1}</span>${t}</button></li>`).join("")}</ol>
 
@@ -342,8 +350,8 @@
     return `<div class="panel stack"><strong>Your onboarding checklist</strong><div class="grid-2">
       ${item(true, "Profile complete")}
       ${item(!!p.waiver_signed_at, "Waiver signed")}
-      ${item(p.orientation_completed, "Orientation", "A coordinator will mark this after your first orientation session.")}
-      ${p.background_check !== "not required" ? item(p.background_check === "cleared", "Background check " + (p.background_check === "cleared" ? "cleared" : "pending"), "We'll contact you about this.") : ""}
+      ${p.background_check !== "not required" ? item(p.background_check === "cleared", BGCHECK + (p.background_check === "cleared" ? ": cleared" : ": pending"), cfg.backgroundCheckTodo || "We'll contact you about this.") : ""}
+      ${item(p.orientation_completed, ORIENT, cfg.orientationTodo || "A coordinator will mark this after your first orientation session.")}
     </div></div>`;
   }
 
@@ -647,7 +655,7 @@
       ${shifts.length ? shifts.map((s) => `<section class="stack">
         <div class="spread"><h2>${h(s.role)} <span class="muted small num">${h(fmtTime(s.starts_at))}–${h(fmtTime(s.ends_at))}</span></h2>
           <span class="chip ${s.signups.length >= s.capacity ? "ok" : "warn"} num">${s.signups.length} / ${s.capacity} filled</span></div>
-        ${s.signups.length ? `<div class="table-wrap"><table><thead><tr><th>Checked in</th><th>Name</th><th>Email</th><th>Phone</th><th>Emergency contact</th><th>Orientation</th><th></th></tr></thead><tbody>
+        ${s.signups.length ? `<div class="table-wrap"><table><thead><tr><th>Checked in</th><th>Name</th><th>Email</th><th>Phone</th><th>Emergency contact</th><th>${h(ORIENT)}</th><th></th></tr></thead><tbody>
           ${s.signups.map((g) => `<tr>
             <td><input type="checkbox" aria-label="Checked in" data-change="checkin" data-id="${g.id}" ${g.checked_in ? "checked" : ""}></td>
             <td><strong>${h(g.volunteer?.full_name || "(no name)")}</strong></td>
@@ -690,7 +698,7 @@
       <div class="stats">
         <div class="stat"><span class="muted small">Signed up</span><b>${total}</b></div>
         <div class="stat"><span class="muted small">Onboarding complete</span><b>${onb}</b></div>
-        <div class="stat"><span class="muted small">Waiting for orientation</span><b>${needOrient}</b></div>
+        <div class="stat"><span class="muted small">Waiting for ${h(ORIENT.toLowerCase())}</span><b>${needOrient}</b></div>
         <div class="stat"><span class="muted small">Hours served (all time)</span><b>${Math.round(S.volunteers.reduce((t, p) => t + p._stats.hours, 0))}</b></div>
       </div>
       <div class="spread">
@@ -700,13 +708,13 @@
           <button class="btn sm quiet" data-action="vol-csv">Download CSV</button>
         </div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Onboarding</th><th>Orientation</th><th>Background check</th><th>Status</th><th>Shifts</th><th>Hours</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Onboarding</th><th>${h(ORIENT)}</th><th>${h(BGCHECK)}</th><th>Status</th><th>Shifts</th><th>Hours</th></tr></thead><tbody>
       ${list.map((p) => `<tr>
         <td><button class="linkish" data-action="vol-open" data-id="${p.id}"><strong>${h(p.full_name || "(not provided yet)")}</strong></button>${p.is_admin ? ` <span class="chip">Admin</span>` : ""}<br><span class="small muted">Joined ${h(fmtDate(p.created_at, { month: "short", day: "numeric", year: "numeric" }))}</span></td>
         <td class="small">${h(p.email)}<br>${h(p.phone)}</td>
         <td>${p.onboarding_completed_at ? `<span class="chip ok">Complete</span>` : `<span class="chip warn">In progress</span>`}</td>
-        <td><input type="checkbox" aria-label="Orientation completed" data-change="vol-field" data-field="orientation_completed" data-id="${p.id}" ${p.orientation_completed ? "checked" : ""}></td>
-        <td><select aria-label="Background check" data-change="vol-field" data-field="background_check" data-id="${p.id}">${opt(p.background_check, ["not required", "pending", "cleared"])}</select></td>
+        <td><input type="checkbox" aria-label="${h(ORIENT)} done" data-change="vol-field" data-field="orientation_completed" data-id="${p.id}" ${p.orientation_completed ? "checked" : ""}></td>
+        <td><select aria-label="${h(BGCHECK)}" data-change="vol-field" data-field="background_check" data-id="${p.id}">${opt(p.background_check, ["not required", "pending", "cleared"])}</select></td>
         <td><select aria-label="Status" data-change="vol-field" data-field="status" data-id="${p.id}">${opt(p.status, ["new", "active", "inactive"])}</select></td>
         <td class="num">${p._stats.shifts}</td><td class="num">${Math.round(p._stats.hours * 10) / 10}</td></tr>
         ${S.volOpen === p.id ? volDetail(p) : ""}`).join("") || `<tr><td colspan="8" class="muted">No volunteers match your search.</td></tr>`}
@@ -1040,7 +1048,7 @@
       }
       case "vol-open": S.volOpen = S.volOpen === id ? null : id; return renderVolunteers();
       case "vol-csv": return downloadCsv("volunteers.csv", [
-        ["Name", "Email", "Phone", "City", "Age", "Interests", "Availability", "Skills", "Languages", "Emergency contact", "Emergency phone", "Onboarded", "Waiver signed", "Orientation", "Background check", "Status", "Photo consent", "Shifts", "Hours", "Joined"],
+        ["Name", "Email", "Phone", "City", "Age", "Interests", "Availability", "Skills", "Languages", "Emergency contact", "Emergency phone", "Onboarded", "Waiver signed", ORIENT, BGCHECK, "Status", "Photo consent", "Shifts", "Hours", "Joined"],
         ...S.volunteers.map((p) => [p.full_name, p.email, p.phone, p.city, p.age_group, p.interests, p.availability, p.skills, p.languages, p.emergency_name, p.emergency_phone,
           p.onboarding_completed_at ? fmtDate(p.onboarding_completed_at) : "", p.waiver_signed_at ? fmtDate(p.waiver_signed_at) : "", p.orientation_completed ? "yes" : "no",
           p.background_check, p.status, p.photo_consent ? "yes" : "no", p._stats.shifts, Math.round(p._stats.hours * 10) / 10, fmtDate(p.created_at)]),

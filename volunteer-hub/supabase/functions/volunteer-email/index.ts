@@ -65,7 +65,7 @@ function render(greetingName: string, paragraphs: string[], details?: [string, s
     ${paragraphs.map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("")}
     ${details?.length ? `<table style="border-collapse:collapse;margin:8px 0 16px">${details.map(([k, v]) =>
       `<tr><td style="padding:4px 16px 4px 0;color:#5a6b63;vertical-align:top">${esc(k)}</td><td style="padding:4px 0"><strong>${esc(v)}</strong></td></tr>`).join("")}</table>` : ""}
-    ${site ? `<p><a href="${esc(site)}" style="display:inline-block;background:#0d6b58;color:#fff;padding:10px 18px;border-radius:999px;text-decoration:none;font-weight:bold">Open Volunteer Hub</a></p>` : ""}
+    ${site ? `<p><a href="${esc(site)}" style="display:inline-block;background:#0e3b6a;color:#fff;padding:10px 18px;border-radius:999px;text-decoration:none;font-weight:bold">Open Volunteer Hub</a></p>` : ""}
     <p style="color:#5a6b63;font-size:13px;margin-top:24px">${esc(org)}${site ? ` · You can change your email preferences in your profile at ${esc(site)}` : ""}</p>
   </div>`;
   return { text, html };

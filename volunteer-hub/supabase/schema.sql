@@ -30,7 +30,7 @@ create table public.profiles (
   onboarding_completed_at timestamptz,
   -- Fields only admins can change (enforced by trigger below)
   orientation_completed  boolean not null default false,
-  background_check       text not null default 'not required'
+  background_check       text not null default 'pending'
                            check (background_check in ('not required', 'pending', 'cleared')),
   status                 text not null default 'new' check (status in ('new', 'active', 'inactive')),
   admin_notes            text not null default '',
