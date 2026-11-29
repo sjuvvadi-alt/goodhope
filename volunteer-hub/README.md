@@ -1,41 +1,47 @@
 # Volunteer Hub
 
 A simple public website where volunteers sign up, complete onboarding and claim event shifts.
-Coordinators manage events, rosters and volunteer records from the same site.
+Coordinators manage events, rosters, notices, email and volunteer records from the same site.
 
 **What volunteers can do**
-- Browse upcoming opportunities without an account
+- Browse upcoming opportunities and a month-by-month calendar without an account
 - Sign in with an emailed link (no passwords to forget)
 - Complete a 4-step onboarding form: contact details, interests and availability, emergency
   contact, code of conduct and an e-signed waiver
 - Sign up for shifts, see open spots, cancel, add a shift to Google Calendar
+- Get an email confirmation when they sign up and a reminder the day before each shift
+- Read notices from coordinators, and choose whether to get announcement emails
 - See their upcoming and past shifts and total hours served
 
 **What admins can do**
 - Create, edit, duplicate (one week later) and unpublish events, each with several shifts and a spot limit
 - See each event's roster with phone and emergency contacts, check people in, remove sign-ups
 - See all volunteers, mark orientation and background checks, set status, keep private notes
-- Copy email lists (for your email tool) and download CSV files of rosters and volunteers
+- Post notices, pin one to the top of the Opportunities page, and optionally email it out
+- Email all volunteers, everyone signed up for an event, or one shift, and see what was sent
+- Copy email lists and download CSV files of rosters and volunteers
 
 Data rules are enforced in the database, not just the page. Volunteers can only see and edit their
 own record, can't make themselves admins, and can't overfill a shift.
 
 ---
 
-## Setup (about 30 minutes, no coding)
+## Setup (about 45 minutes, no coding)
 
-You need two free accounts: **Supabase** (database and sign-in) and **Netlify** (hosting).
+You need three free accounts: **Supabase** (database and sign-in), **Netlify** (hosting) and
+**Resend** (sending email).
 
 ### 1. Create the database
 1. Go to <https://supabase.com>, sign up, and click **New project**. Pick a region near you and
    save the database password somewhere safe.
 2. When it's ready, open **SQL Editor → New query**, paste the full contents of
    `supabase/schema.sql`, and click **Run**. You should see "Success".
+3. Start another new query, paste `supabase/schema-2-notices-email.sql`, and click **Run**.
 
 ### 2. Connect the website to it
-1. In Supabase open **Project Settings → API**.
-2. Copy the **Project URL** and the **anon public** key into `config.js`
-   (`supabaseUrl` and `supabaseAnonKey`). The anon key is safe to publish.
+1. In Supabase open **Project Settings → API** (on newer projects, **API Keys**).
+2. Copy the **Project URL** and the **anon public** key (or **publishable** key) into `config.js`
+   (`supabaseUrl` and `supabaseAnonKey`). This key is safe to publish.
 3. While in `config.js`, set your `orgName`, `contactEmail`, interest list, code of conduct and
    **waiver text**. Have someone qualified review the waiver wording.
 
@@ -51,15 +57,20 @@ In Supabase open **Authentication → URL Configuration**:
 
 Without this, sign-in links will send people to the wrong place.
 
-### 5. Set up email sending (important)
+### 5. Set up Resend for email (important)
 Supabase's built-in email is for testing only and sends just a few sign-in emails per hour.
-Before you invite volunteers, connect a real email service:
-1. Create a free account with an email provider such as **Resend**, **Brevo** or **Postmark**,
-   and verify your organization's domain there.
-2. In Supabase open **Authentication → Emails → SMTP Settings**, turn on custom SMTP, and enter
-   the provider's details.
-3. Optional: under **Authentication → Emails → Templates → Magic Link**, change the wording,
+1. Create a free account at <https://resend.com>. Under **Domains**, add your organization's
+   domain and add the DNS records it shows (your web or IT person can help). Wait until it says
+   **Verified**.
+2. In Resend open **API Keys → Create API key**. Copy it somewhere safe; you'll use it twice.
+3. Sign-in emails: in Supabase open **Authentication → Emails → SMTP Settings**, turn on custom
+   SMTP and enter Host `smtp.resend.com`, Port `465`, Username `resend`, Password: your API key,
+   and a sender address on your verified domain.
+4. Optional: under **Authentication → Emails → Templates → Magic Link**, change the wording,
    e.g. "Sign in to volunteer with Our Organization".
+
+Resend's free plan sends up to 100 emails a day and 3,000 a month. If you have more volunteers
+than that, its paid plan starts at about $20/month.
 
 ### 6. Make yourself an admin
 1. Open your site, click **Sign in / Join**, and sign in with your own email.
@@ -67,26 +78,75 @@ Before you invite volunteers, connect a real email service:
    ```sql
    update public.profiles set is_admin = true where email = 'you@yourorg.org';
    ```
-3. Reload the site. You'll now see **Manage events** and **Volunteers**. From then on you can
-   give other coordinators admin access from the Volunteers page (open a volunteer's row →
+3. Reload the site. You'll now see **Manage events**, **Volunteers** and **Email**. From then on
+   you can give other coordinators admin access from the Volunteers page (open a volunteer's row →
    **Admin access**).
 
-### 7. Share it
+### 7. Turn on emails from the app
+This adds sign-up confirmations, shift reminders and the **Email** page.
+1. In Supabase open **Edge Functions → Deploy a new function → Via Editor**.
+2. Name it exactly `volunteer-email`. Replace the sample code with the full contents of
+   `supabase/functions/volunteer-email/index.ts`, and click **Deploy**.
+3. Open the function's **Settings** (or **Details**) and turn **off** "Enforce JWT verification",
+   then save. The function checks who is calling by itself; this setting would block the daily
+   reminder job.
+4. Open **Edge Functions → Secrets** and add:
+
+   | Name | Value |
+   |---|---|
+   | `RESEND_API_KEY` | your Resend API key |
+   | `EMAIL_FROM` | e.g. `Volunteer Team <volunteers@yourorg.org>` (must be on your verified domain) |
+   | `EMAIL_REPLY_TO` | where replies should go, e.g. `office@yourorg.org` |
+   | `SITE_URL` | your Volunteer Hub address |
+   | `ORG_NAME` | your organization's name |
+   | `TIMEZONE` | e.g. `America/New_York` |
+   | `CRON_SECRET` | any long random string, e.g. from a password generator |
+
+5. Test it: on the site, open **Email**. If it says "This will go to N people", it's working.
+   Send yourself a test by signing up for a shift.
+
+### 8. Schedule the daily reminders
+1. Open `supabase/schema-3-reminder-schedule.sql` in a text editor. Replace
+   `YOUR-PROJECT-REF` (the part before `.supabase.co` in your Project URL) and
+   `YOUR-CRON-SECRET` (the same value as the secret above).
+2. Paste it into **SQL Editor → New query** and click **Run**.
+
+Every day at 9 AM Eastern (10 AM in summer), volunteers whose shift starts within the next 36
+hours get a reminder. Each person gets one reminder per shift.
+
+### 9. Share it
 Post the link on your website, in newsletters and on flyers. A QR code pointing to it works well
 at events.
 
 ---
 
+## Using it day to day
+- **Notices:** post schedule changes, closures and thank-yous. Pin the most important one so it
+  shows at the top of the Opportunities page. Tick **Public** if visitors who aren't signed in
+  should see it. Tick **Also email it** to send it to everyone who gets announcements.
+- **Email:** pick who to send to (everyone, an event's volunteers, or one shift). The page shows
+  how many people it will reach before you send. Each person gets their own copy starting
+  "Hi [first name]". The **Sent emails** list shows everything that went out, including automatic
+  confirmations and reminders.
+- From an event's **Roster**, **Email these volunteers** opens the Email page with that event
+  already chosen.
+- Volunteers who turn off announcement emails in their profile still get confirmations, reminders
+  and messages about events they signed up for.
+
 ## Updating the site
 Edit the files and drag the folder onto Netlify again (**Deploys → drag and drop**). Volunteer
-data lives in Supabase and isn't affected.
+data lives in Supabase and isn't affected. If `index.ts` changes, paste the new version into the
+function in Supabase and deploy again.
 
 ## Files
 | File | What it is |
 |---|---|
 | `config.js` | Your settings: Supabase keys, org name, form choices, code of conduct, waiver |
 | `index.html`, `styles.css`, `app.js` | The website |
-| `supabase/schema.sql` | Database tables and security rules (run once) |
+| `supabase/schema.sql` | Database tables and security rules (step 1) |
+| `supabase/schema-2-notices-email.sql` | Notices, email preferences and email history (step 1) |
+| `supabase/functions/volunteer-email/index.ts` | Sends confirmations, reminders and messages (step 7) |
+| `supabase/schema-3-reminder-schedule.sql` | Daily reminder schedule (step 8) |
 
 ## Privacy notes
 - Volunteer records include phone numbers, emergency contacts and ages. Only give admin access to
@@ -95,9 +155,3 @@ data lives in Supabase and isn't affected.
   it, or upgrade if that's a problem.
 - Check your organization's policies on storing volunteer data and on minors. Volunteers under 18
   are flagged, and a parent or guardian is asked to sign the waiver.
-
-## Next features (planned)
-- Calendar view of all events
-- Announcements board for volunteers
-- Emails from the app: confirmations and reminders before shifts, and messages to all volunteers
-  or one event's roster

@@ -227,3 +227,47 @@ tr.detail td { background: var(--bg); }
 @media (prefers-reduced-motion: no-preference) {
   .card, .shift { transition: border-color .15s ease, background-color .15s ease; }
 }
+
+/* Pinned notice on the Opportunities page */
+.notice-pin { display: grid; gap: 6px; padding: 16px 18px; border-radius: var(--radius); background: var(--primary-soft); border-left: 4px solid var(--primary); }
+.notice-pin strong { font-family: var(--font-display); font-size: 1.15rem; }
+.notice-pin .linkish { justify-self: start; }
+.notice.pinned { border-color: var(--primary); }
+
+/* Calendar: 7-column month grid on wide screens, agenda list on phones */
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--line); gap: 1px; }
+.cal-dow { background: var(--surface-2); padding: 8px; font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.cal-day { background: var(--surface); min-height: 112px; padding: 6px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cal-day.out { background: var(--bg); }
+.cal-day.out .cal-num { color: var(--muted); opacity: .6; }
+.cal-num { font-size: .85rem; font-weight: 700; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; }
+.cal-day.today .cal-num { background: var(--accent); color: #1d1405; }
+.cal-pill {
+  font: inherit; font-size: .78rem; text-align: left; cursor: pointer; width: 100%;
+  padding: 3px 7px; border-radius: 6px; border: 0; background: var(--primary-soft); color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cal-pill .num { font-weight: 700; color: var(--primary); }
+.cal-pill.mine { background: var(--primary); color: var(--primary-fg); }
+.cal-pill.mine .num { color: var(--primary-fg); }
+.cal-pill.draft { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); color: var(--muted); }
+.cal-pill.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cal-legend { gap: 16px; }
+.cal-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.dot { width: 12px; height: 12px; border-radius: 3px; background: var(--primary-soft); display: inline-block; }
+.dot.mine { background: var(--primary); }
+.dot.draft { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.cal-agenda { display: none; }
+.cal-agenda-item {
+  font: inherit; color: inherit; cursor: pointer; display: flex; gap: 14px; align-items: center; text-align: left;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); width: 100%;
+}
+.cal-agenda-item.on { border-color: var(--primary); background: var(--primary-soft); }
+.datechip.sm { height: 52px; width: 52px; flex: none; border-radius: 10px; grid-auto-flow: row; justify-content: center; padding: 0; gap: 0; }
+.datechip.sm .day { font-size: 1.3rem; }
+.datechip.sm .mon { font-size: .68rem; }
+#cal-detail { scroll-margin-top: 90px; }
+@media (max-width: 700px) {
+  .cal { display: none; }
+  .cal-agenda { display: grid; }
+}

@@ -85,6 +85,8 @@
     editing: null,       // event being edited (object) or {} for new
     rosterEvent: null,   // event id
     volunteers: [], volSearch: "", volOpen: null,
+    calYear: null, calMonth: null, calSelected: null,
+    editingNotice: null, emailPreset: null,
   };
   const isAdmin = () => !!S.profile?.is_admin;
   const onboarded = () => !!S.profile?.onboarding_completed_at;
@@ -92,10 +94,10 @@
   // ---------- navigation ----------
   function renderNav() {
     const item = (view, label) => `<button type="button" data-action="go" data-view="${view}" ${S.view === view || (view === "admin-events" && ["admin-edit", "admin-roster"].includes(S.view)) ? 'aria-current="page"' : ""}>${label}</button>`;
-    let html = item("events", "Opportunities");
+    let html = item("events", "Opportunities") + item("calendar", "Calendar") + item("notices", "Notices");
     if (S.session) {
       html += item("my", "My shifts") + item("profile", onboarded() ? "My profile" : "Get started");
-      if (isAdmin()) html += `<span class="sep" aria-hidden="true"></span>` + item("admin-events", "Manage events") + item("admin-volunteers", "Volunteers");
+      if (isAdmin()) html += `<span class="sep" aria-hidden="true"></span>` + item("admin-events", "Manage events") + item("admin-volunteers", "Volunteers") + item("admin-email", "Email");
       html += `<button type="button" data-action="signout" title="${h(S.session.user.email)}">Sign out</button>`;
     } else {
       html += `<button type="button" class="btn sm" data-action="go" data-view="signin">Sign in / Join</button>`;
@@ -134,6 +136,11 @@
     const nowIso = new Date().toISOString();
     const { data: events, error } = await sb.from("events").select("*").eq("is_published", true).gte("ends_at", nowIso).order("starts_at");
     if (error) throw error;
+    S.events = events;
+    await loadShiftData(events);
+  }
+
+  async function loadShiftData(events) {
     const ids = events.map((e) => e.id);
     let shifts = [];
     if (ids.length) {
@@ -150,7 +157,20 @@
       if (m.error) throw m.error;
       m.data.forEach((r) => S.mine.add(r.shift_id));
     }
-    S.events = events; S.shifts = shifts;
+    S.shifts = shifts;
+  }
+
+  // Calls the volunteer-email function and turns its errors into readable messages.
+  async function callEmail(body) {
+    const { data, error } = await sb.functions.invoke("volunteer-email", { body });
+    if (error) {
+      let msg = error.message || "";
+      let status = error.context?.status;
+      try { const j = await error.context.json(); if (j?.error) msg = j.error; } catch {}
+      if (status === 404 || /Failed to send a request/i.test(msg)) msg = "Email isn't set up yet. See step 7 in the setup guide (README).";
+      throw new Error(msg);
+    }
+    return data;
   }
 
   // ---------- views ----------
@@ -158,6 +178,8 @@
 
   VIEWS.events = async () => {
     await loadOpportunities();
+    const pin = await sb.from("announcements").select("*").eq("pinned", true).order("created_at", { ascending: false }).limit(1);
+    const pinned = pin.data?.[0];
     const cats = [...new Set(S.events.map((e) => e.category).filter(Boolean))].sort();
     const list = S.events.filter((e) => !S.category || e.category === S.category);
     const banner = S.session && !onboarded()
@@ -169,6 +191,9 @@
         <h1>${h(cfg.tagline || "Find a way to help")}</h1>
         <p>Pick an event below and choose the shift that fits your schedule. ${S.session ? "" : "You'll create a free volunteer account the first time you sign up."}</p>
       </section>
+      ${pinned ? `<div class="notice-pin"><span class="eyebrow">Notice · ${h(fmtDate(pinned.created_at, { month: "short", day: "numeric" }))}</span>
+          <strong>${h(pinned.title)}</strong>${pinned.body ? `<p class="desc">${h(pinned.body.length > 280 ? pinned.body.slice(0, 280) + "…" : pinned.body)}</p>` : ""}
+          <button class="linkish small" data-action="go" data-view="notices">All notices</button></div>` : ""}
       ${banner}
       ${cats.length > 1 ? `<div class="row"><label class="row" style="font-weight:400">Show
         <select id="cat-filter" data-change="category" style="width:auto">
@@ -277,6 +302,7 @@
             <label for="skills">Skills or experience <span class="hint">Cooking, teaching, first aid, a truck…</span><textarea id="skills" name="skills">${h(p.skills)}</textarea></label>
             <label for="languages">Languages you speak<input id="languages" name="languages" type="text" value="${h(p.languages)}"></label>
           </div>
+          <label class="check" for="email_announcements"><input type="checkbox" id="email_announcements" name="email_announcements" ${p.email_announcements !== false ? "checked" : ""}><span>Email me announcements and new volunteer opportunities. <span class="muted">You'll always get confirmations and reminders for shifts you sign up for.</span></span></label>
         </fieldset>
 
         <fieldset data-step="2" class="stack" ${S.step !== 2 ? "hidden" : ""}>
@@ -330,6 +356,7 @@
     out.availability = fd.getAll("availability");
     out.agreed_code_of_conduct = fd.get("agreed_code_of_conduct") === "on";
     out.photo_consent = fd.get("photo_consent") === "on";
+    out.email_announcements = fd.get("email_announcements") === "on";
     return out;
   }
 
@@ -422,7 +449,8 @@
     if (!onboarded()) { S.pendingShift = shiftId; toast("Please finish your profile first. It only takes a few minutes."); return go("profile"); }
     const { error } = await sb.rpc("sign_up_for_shift", { p_shift: shiftId });
     if (error) { toast(errMsg(error), true); return go(S.view, { keepScroll: true }); }
-    toast("You're signed up. Thank you!");
+    toast("You're signed up. Thank you! A confirmation email is on its way.");
+    callEmail({ type: "confirmation", shift_id: shiftId }).catch((e) => console.warn("Confirmation email not sent:", e.message));
     go(S.view, { keepScroll: true });
   }
 
@@ -612,6 +640,7 @@
         <div class="meta"><span>🕒 ${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>📍 ${h(ev.location)}</span>` : ""}</div></div>
       <div class="row">
         <button class="btn sm" data-action="copy-emails" data-emails="${h(emails.join(", "))}" ${emails.length ? "" : "disabled"}>Copy all ${emails.length} email${emails.length === 1 ? "" : "s"}</button>
+        <button class="btn sm quiet" data-action="email-event" data-id="${ev.id}" ${everyone.length ? "" : "disabled"}>Email these volunteers</button>
         <button class="btn sm quiet" data-action="roster-csv" ${everyone.length ? "" : "disabled"}>Download CSV</button>
         <button class="btn sm quiet" data-action="edit-event" data-id="${ev.id}">Edit event</button>
       </div>
@@ -703,6 +732,222 @@
       </div></div></td></tr>`;
   }
 
+  // ----- calendar -----
+  S.notices = [];
+  S.calEvents = [];
+
+  VIEWS.calendar = async () => {
+    if (S.calYear == null) { const t = new Date(); S.calYear = t.getFullYear(); S.calMonth = t.getMonth(); }
+    const first = new Date(S.calYear, S.calMonth, 1);
+    const gridStart = new Date(S.calYear, S.calMonth, 1 - first.getDay());
+    const gridEnd = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + 42);
+    let q = sb.from("events").select("*").gte("starts_at", gridStart.toISOString()).lt("starts_at", gridEnd.toISOString()).order("starts_at");
+    if (!isAdmin()) q = q.eq("is_published", true);
+    const { data, error } = await q;
+    if (error) throw error;
+    S.calEvents = data;
+    await loadShiftData(data);
+    renderCalendar();
+  };
+
+  function renderCalendar() {
+    const first = new Date(S.calYear, S.calMonth, 1);
+    const gridStart = new Date(S.calYear, S.calMonth, 1 - first.getDay());
+    const todayKey = new Date().toDateString();
+    const byDay = {};
+    S.calEvents.forEach((e) => (byDay[new Date(e.starts_at).toDateString()] ||= []).push(e));
+    const monthLabel = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+    const dow = [...Array(7)].map((_, i) => new Date(2026, 1, 1 + i).toLocaleDateString(undefined, { weekday: "short" })); // Feb 1 2026 is a Sunday
+    const pill = (e) => {
+      const fullShifts = S.shifts.filter((s) => s.event_id === e.id);
+      const open = fullShifts.reduce((t, s) => t + Math.max(0, s.capacity - (S.fill[s.id] || 0)), 0);
+      const mine = fullShifts.some((s) => S.mine.has(s.id));
+      return `<button type="button" class="cal-pill ${mine ? "mine" : ""} ${e.is_published ? "" : "draft"} ${S.calSelected === e.id ? "on" : ""}" data-action="cal-pick" data-id="${e.id}"
+        title="${h(e.title)}${fullShifts.length ? ` · ${open} spot${open === 1 ? "" : "s"} open` : ""}">
+        <span class="num">${h(fmtTime(e.starts_at))}</span> ${h(e.title)}</button>`;
+    };
+    let cells = "";
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      if (i === 35 && d.getMonth() !== S.calMonth) break; // skip an all-next-month last row
+      const evs = byDay[d.toDateString()] || [];
+      cells += `<div class="cal-day ${d.getMonth() !== S.calMonth ? "out" : ""} ${d.toDateString() === todayKey ? "today" : ""}">
+        <span class="cal-num num">${d.getDate()}</span>${evs.map(pill).join("")}</div>`;
+    }
+    const monthEvents = S.calEvents.filter((e) => new Date(e.starts_at).getMonth() === S.calMonth);
+    const agenda = monthEvents.length ? monthEvents.map((e) => {
+      const d = new Date(e.starts_at);
+      return `<button type="button" class="cal-agenda-item ${S.calSelected === e.id ? "on" : ""}" data-action="cal-pick" data-id="${e.id}">
+        <span class="datechip sm"><span class="mon">${h(d.toLocaleDateString(undefined, { weekday: "short" }))}</span><span class="day">${d.getDate()}</span></span>
+        <span class="stack" style="gap:2px;text-align:left"><strong>${h(e.title)}</strong><span class="small muted num">${h(fmtTime(e.starts_at))}–${h(fmtTime(e.ends_at))}${e.location ? " · " + h(e.location) : ""}</span></span></button>`;
+    }).join("") : `<p class="muted">No events this month.</p>`;
+    const sel = S.calEvents.find((e) => e.id === S.calSelected);
+
+    $app.innerHTML = `<div class="stack-lg">
+      <div class="spread"><div class="hero"><span class="eyebrow">Calendar</span><h1>${h(monthLabel)}</h1></div>
+        <div class="row">
+          <button class="btn sm quiet" data-action="cal-move" data-dir="-1" aria-label="Previous month">‹ Prev</button>
+          <button class="btn sm quiet" data-action="cal-move" data-dir="0">Today</button>
+          <button class="btn sm quiet" data-action="cal-move" data-dir="1" aria-label="Next month">Next ›</button>
+        </div></div>
+      <div class="cal-legend small muted row"><span><i class="dot"></i>Event</span>${S.session ? `<span><i class="dot mine"></i>You're signed up</span>` : ""}${isAdmin() ? `<span><i class="dot draft"></i>Draft (only admins see it)</span>` : ""}</div>
+      <div class="cal" role="grid" aria-label="${h(monthLabel)}">
+        ${dow.map((d) => `<div class="cal-dow">${h(d)}</div>`).join("")}
+        ${cells}
+      </div>
+      <div class="cal-agenda stack">${agenda}</div>
+      <div id="cal-detail">${sel ? eventCard(sel) : `<p class="muted small">Select an event to see its shifts and sign up.</p>`}</div>
+    </div>`;
+  }
+
+  // ----- notices -----
+  VIEWS.notices = async () => {
+    const { data, error } = await sb.from("announcements").select("*").order("created_at", { ascending: false });
+    if (error) throw error;
+    S.notices = data.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    const n = S.editingNotice;
+    const composer = isAdmin() ? (n ? `<form data-form="notice" class="card stack">
+        <h2>${n.id ? "Edit notice" : "New notice"}</h2>
+        <label for="nt-title">Title<input id="nt-title" name="title" type="text" required maxlength="200" value="${h(n.title)}" placeholder="Pantry closed Thanksgiving Day"></label>
+        <label for="nt-body">Message<textarea id="nt-body" name="body" rows="6" placeholder="Details volunteers need to know">${h(n.body)}</textarea></label>
+        <div class="checks">
+          <label class="check" for="nt-pinned"><input type="checkbox" id="nt-pinned" name="pinned" ${n.pinned ? "checked" : ""}><span><strong>Pin it</strong><br><span class="small muted">Shows at the top of the Opportunities page</span></span></label>
+          <label class="check" for="nt-public"><input type="checkbox" id="nt-public" name="public" ${n.public ? "checked" : ""}><span><strong>Public</strong><br><span class="small muted">Visible to visitors who aren't signed in</span></span></label>
+          ${n.id ? "" : `<label class="check" for="nt-email"><input type="checkbox" id="nt-email" name="email"><span><strong>Also email it</strong><br><span class="small muted">Sends to all volunteers who get announcements</span></span></label>`}
+        </div>
+        <div class="form-foot"><button type="button" class="btn quiet" data-action="notice-cancel">Cancel</button><button type="submit" class="btn">${n.id ? "Save notice" : "Post notice"}</button></div>
+      </form>` : `<div><button class="btn" data-action="notice-new">+ New notice</button></div>`) : "";
+
+    $app.innerHTML = `<div class="stack-lg" style="max-width:820px">
+      <div class="hero"><span class="eyebrow">Notices</span><h1>News for volunteers</h1>
+        <p>Schedule changes, closures, needs and thank-yous from our coordinators.</p></div>
+      ${composer}
+      <div class="stack">${S.notices.length ? S.notices.map((x) => `<article class="card stack notice ${x.pinned ? "pinned" : ""}">
+          <div class="spread"><span class="small muted">${h(fmtDate(x.created_at))}</span>
+            <div class="row" style="gap:6px">${x.pinned ? `<span class="chip">Pinned</span>` : ""}${isAdmin() ? `${x.public ? `<span class="chip off">Public</span>` : `<span class="chip off">Volunteers only</span>`}${x.emailed_at ? `<span class="chip ok">Emailed ${h(fmtDate(x.emailed_at, { month: "short", day: "numeric" }))}</span>` : ""}` : ""}</div></div>
+          <h2>${h(x.title)}</h2>
+          ${x.body ? `<p class="desc">${h(x.body)}</p>` : ""}
+          ${isAdmin() ? `<div class="row">
+            <button class="btn sm quiet" data-action="notice-edit" data-id="${x.id}">Edit</button>
+            <button class="btn sm quiet" data-action="notice-pin" data-id="${x.id}">${x.pinned ? "Unpin" : "Pin"}</button>
+            ${x.emailed_at ? "" : `<button class="btn sm quiet" data-action="notice-email" data-id="${x.id}">Email to volunteers</button>`}
+            <button class="btn sm danger" data-action="notice-delete" data-id="${x.id}">Delete</button></div>` : ""}
+        </article>`).join("") : `<div class="empty"><p>No notices yet.</p>${S.session ? "" : `<p class="small" style="margin-top:8px">Volunteers see more notices after signing in.</p>`}</div>`}</div>
+    </div>`;
+  };
+
+  async function saveNotice(form) {
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    const fd = new FormData(form);
+    const row = { title: String(fd.get("title")).trim(), body: String(fd.get("body") || "").trim(), pinned: fd.get("pinned") === "on", public: fd.get("public") === "on" };
+    const id = S.editingNotice?.id;
+    const btn = form.querySelector('button[type="submit"]'); btn.disabled = true;
+    const r = id ? await sb.from("announcements").update(row).eq("id", id).select("id").single()
+                 : await sb.from("announcements").insert(row).select("id").single();
+    if (r.error) { btn.disabled = false; return toast(errMsg(r.error), true); }
+    S.editingNotice = null;
+    if (fd.get("email") === "on") {
+      try {
+        const res = await callEmail({ type: "message", audience: { kind: "all" }, subject: row.title, body: row.body || row.title, announcement_id: r.data.id });
+        toast(`Posted and emailed to ${res.sent} volunteer${res.sent === 1 ? "" : "s"}${res.failed ? ` (${res.failed} failed)` : ""}`, !!res.failed);
+      } catch (e) { toast("Notice posted, but the email wasn't sent: " + errMsg(e), true); }
+    } else toast(id ? "Notice saved" : "Notice posted");
+    go("notices");
+  }
+
+  // ----- admin: email -----
+  VIEWS["admin-email"] = async () => {
+    const since = new Date(Date.now() - 30 * 864e5).toISOString();
+    const [evR, logR] = await Promise.all([
+      sb.from("events").select("id, title, starts_at, shifts(id, role, starts_at)").gte("ends_at", since).order("starts_at"),
+      sb.from("email_log").select("*").order("sent_at", { ascending: false }).limit(50),
+    ]);
+    if (evR.error) throw evR.error;
+    S.emailEvents = evR.data;
+    const preset = S.emailPreset || { kind: "all" };
+    S.emailPreset = null;
+    const log = logR.error ? null : logR.data; // table missing until part 2 SQL is run
+    const kindLabel = { message: "Message", confirmation: "Sign-up confirmation", reminder: "Shift reminders" };
+
+    $app.innerHTML = `<div class="stack-lg">
+      <div class="hero"><span class="eyebrow">Admin</span><h1>Email volunteers</h1>
+        <p>Messages go out one by one, so volunteers never see each other's addresses. Replies come back to your organization's reply-to address.</p></div>
+      <form data-form="email" class="card stack" style="max-width:820px" novalidate>
+        <div class="grid-2">
+          <label for="em-to">Send to
+            <select id="em-to" name="to" data-change="email-audience">
+              <option value="all">All volunteers (who get announcements)</option>
+              ${S.emailEvents.length ? `<optgroup label="Everyone signed up for an event">${S.emailEvents.map((e) => `<option value="event:${e.id}" ${preset.kind === "event" && preset.event_id === e.id ? "selected" : ""}>${h(e.title)} · ${h(fmtDate(e.starts_at, { month: "short", day: "numeric" }))}</option>`).join("")}</optgroup>` : ""}
+            </select></label>
+          <label for="em-shift" id="em-shift-wrap" hidden>Which shift
+            <select id="em-shift" name="shift" data-change="email-audience"></select></label>
+        </div>
+        <p id="em-count" class="small muted" aria-live="polite">&nbsp;</p>
+        <label for="em-subject">Subject<input id="em-subject" name="subject" type="text" required maxlength="200" placeholder="Parking update for Saturday"></label>
+        <label for="em-body">Message <span class="hint">Each person's email starts with "Hi" and their first name. Leave a blank line between paragraphs.</span>
+          <textarea id="em-body" name="body" rows="9" required></textarea></label>
+        <div class="form-foot"><span></span><button type="submit" class="btn">Send email</button></div>
+      </form>
+      <section class="stack"><h2>Sent emails</h2>
+        ${log === null ? `<p class="muted small">Email history appears here once the part 2 database setup has been run (see the setup guide).</p>`
+          : log.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Type</th><th>To</th><th>Subject</th><th>Sent</th></tr></thead><tbody>
+            ${log.map((l) => `<tr><td class="num">${h(new Date(l.sent_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</td>
+              <td>${h(kindLabel[l.kind] || l.kind)}</td><td>${h(l.audience)}</td><td>${h(l.subject)}</td>
+              <td class="num">${l.recipients}${l.failed ? ` <span class="chip warn">${l.failed} failed</span>` : ""}</td></tr>`).join("")}
+          </tbody></table></div>` : `<p class="muted small">Nothing sent yet.</p>`}
+      </section></div>`;
+    updateEmailAudience();
+  };
+
+  function currentAudience() {
+    const to = document.getElementById("em-to").value;
+    if (to === "all") return { kind: "all" };
+    const shift = document.getElementById("em-shift").value;
+    return shift ? { kind: "shift", shift_id: shift } : { kind: "event", event_id: to.slice(6) };
+  }
+
+  let countSeq = 0;
+  async function updateEmailAudience(rebuildShifts = true) {
+    const to = document.getElementById("em-to").value;
+    const wrap = document.getElementById("em-shift-wrap");
+    const shiftSel = document.getElementById("em-shift");
+    if (rebuildShifts) {
+      const ev = to.startsWith("event:") && S.emailEvents.find((e) => e.id === to.slice(6));
+      wrap.hidden = !ev || ev.shifts.length < 2;
+      shiftSel.innerHTML = ev ? `<option value="">All shifts</option>` + ev.shifts.slice().sort((a, b) => a.starts_at < b.starts_at ? -1 : 1)
+        .map((s) => `<option value="${s.id}">${h(s.role)} · ${h(fmtTime(s.starts_at))}</option>`).join("") : "";
+    }
+    const out = document.getElementById("em-count");
+    const seq = ++countSeq;
+    out.textContent = "Counting recipients…";
+    try {
+      const r = await callEmail({ type: "count", audience: currentAudience() });
+      if (seq !== countSeq) return;
+      S.emailCount = r.count;
+      out.textContent = r.count ? `This will go to ${r.count} ${r.count === 1 ? "person" : "people"}.` : "No one matches this yet.";
+    } catch (e) {
+      if (seq !== countSeq) return;
+      S.emailCount = null;
+      out.textContent = errMsg(e);
+    }
+  }
+
+  async function sendEmail(form) {
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    const n = S.emailCount;
+    if (!window.confirm(n ? `Send this email to ${n} ${n === 1 ? "person" : "people"}?` : "Send this email?")) return;
+    const btn = form.querySelector('button[type="submit"]'); btn.disabled = true; btn.textContent = "Sending…";
+    try {
+      const r = await callEmail({ type: "message", audience: currentAudience(), subject: form.elements.subject.value.trim(), body: form.elements.body.value.trim() });
+      toast(`Sent to ${r.sent} ${r.sent === 1 ? "person" : "people"}${r.failed ? `, ${r.failed} failed` : ""}`, !!r.failed);
+      go("admin-email");
+    } catch (e) {
+      btn.disabled = false; btn.textContent = "Send email";
+      toast(errMsg(e), true);
+    }
+  }
+
+
   // ---------- event delegation ----------
   document.addEventListener("click", async (ev) => {
     const el = ev.target.closest("[data-action]");
@@ -749,6 +994,43 @@
         toast("Removed from shift"); return go("admin-roster", { keepScroll: true });
       }
       case "copy-emails": return copyText(el.dataset.emails);
+      case "email-event": S.emailPreset = { kind: "event", event_id: id }; return go("admin-email");
+      case "cal-move": {
+        const d = new Date(S.calYear, S.calMonth + Number(el.dataset.dir), 1);
+        if (el.dataset.dir === "0") { const t = new Date(); d.setFullYear(t.getFullYear(), t.getMonth(), 1); }
+        S.calYear = d.getFullYear(); S.calMonth = d.getMonth(); S.calSelected = null;
+        return go("calendar", { keepScroll: true });
+      }
+      case "cal-pick": {
+        S.calSelected = id; renderCalendar();
+        document.getElementById("cal-detail")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      case "notice-edit": S.editingNotice = S.notices.find((n) => n.id === id) || null; return go("notices");
+      case "notice-new": S.editingNotice = {}; return go("notices");
+      case "notice-cancel": S.editingNotice = null; return go("notices", { keepScroll: true });
+      case "notice-pin": {
+        const n = S.notices.find((x) => x.id === id);
+        const { error } = await sb.from("announcements").update({ pinned: !n.pinned }).eq("id", id);
+        if (error) return toast(errMsg(error), true);
+        toast(n.pinned ? "Unpinned" : "Pinned to the Opportunities page"); return go("notices", { keepScroll: true });
+      }
+      case "notice-delete": {
+        if (!window.confirm("Delete this notice?")) return;
+        const { error } = await sb.from("announcements").delete().eq("id", id);
+        if (error) return toast(errMsg(error), true);
+        toast("Notice deleted"); return go("notices", { keepScroll: true });
+      }
+      case "notice-email": {
+        const n = S.notices.find((x) => x.id === id);
+        if (!window.confirm(`Email "${n.title}" to all volunteers who get announcements?`)) return;
+        el.disabled = true;
+        try {
+          const r = await callEmail({ type: "message", audience: { kind: "all" }, subject: n.title, body: n.body || n.title, announcement_id: n.id });
+          toast(`Emailed to ${r.sent} volunteer${r.sent === 1 ? "" : "s"}${r.failed ? ` (${r.failed} failed)` : ""}`, !!r.failed);
+        } catch (e) { toast(errMsg(e), true); }
+        return go("notices", { keepScroll: true });
+      }
       case "roster-csv": {
         const { ev: e, everyone } = S._roster;
         return downloadCsv(`roster-${e.title.replace(/\W+/g, "-").toLowerCase()}.csv`, [
@@ -778,6 +1060,7 @@
     if (!el) return;
     const kind = el.dataset.change;
     if (kind === "category") { S.category = el.value; return go("events", { keepScroll: true }); }
+    if (kind === "email-audience") return updateEmailAudience(el.id === "em-to");
     if (kind === "checkin") {
       const { error } = await sb.from("signups").update({ checked_in: el.checked }).eq("id", el.dataset.id);
       if (error) { el.checked = !el.checked; return toast(errMsg(error), true); }
@@ -821,6 +1104,8 @@
     }
     if (kind === "profile") return saveProfile(form, ev.submitter?.dataset.submit === "finish");
     if (kind === "event") return saveEvent(form);
+    if (kind === "notice") return saveNotice(form);
+    if (kind === "email") return sendEmail(form);
   });
 
   // ---------- boot ----------
