@@ -1,0 +1,854 @@
+/* Volunteer Hub — plain JavaScript, no build step.
+ * Talks to Supabase for sign-in (emailed link), data and access rules. */
+(() => {
+  "use strict";
+
+  const cfg = window.VOLUNTEER_HUB_CONFIG || {};
+  const $app = document.getElementById("app");
+  const $nav = document.getElementById("nav");
+  const $toast = document.getElementById("toast");
+
+  // ---------- small helpers ----------
+  const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmtDate = (iso, o) => new Date(iso).toLocaleDateString(undefined, o || { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  const fmtTime = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const fmtRange = (a, b) => {
+    const sameDay = new Date(a).toDateString() === new Date(b).toDateString();
+    return sameDay ? `${fmtDate(a)} · ${fmtTime(a)}–${fmtTime(b)}` : `${fmtDate(a)} ${fmtTime(a)} – ${fmtDate(b)} ${fmtTime(b)}`;
+  };
+  const toLocalInput = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  };
+  const fromLocalInput = (v) => (v ? new Date(v).toISOString() : null);
+  const hours = (a, b) => Math.max(0, (new Date(b) - new Date(a)) / 36e5);
+  let toastTimer;
+  function toast(msg, isError) {
+    $toast.textContent = msg;
+    $toast.className = "toast" + (isError ? " error" : "");
+    $toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => ($toast.hidden = true), isError ? 6000 : 3500);
+  }
+  const errMsg = (e) => (e && (e.message || e.error_description)) || "Something went wrong. Please try again.";
+  function downloadCsv(filename, rows) {
+    const csv = rows.map((r) => r.map((c) => {
+      const s = Array.isArray(c) ? c.join("; ") : String(c ?? "");
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }).join(",")).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); toast("Copied to clipboard"); }
+    catch { window.prompt("Copy these addresses:", text); }
+  }
+  function gcalLink(title, startIso, endIso, location, details) {
+    const f = (iso) => new Date(iso).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+    const p = new URLSearchParams({ action: "TEMPLATE", text: title, dates: `${f(startIso)}/${f(endIso)}`, location: location || "", details: details || "" });
+    return "https://calendar.google.com/calendar/render?" + p.toString();
+  }
+
+  // ---------- setup check ----------
+  document.getElementById("org-name").textContent = cfg.orgName || "Volunteer Hub";
+  document.title = `Volunteer Hub · ${cfg.orgName || ""}`.replace(/ · $/, "");
+  document.getElementById("footer").innerHTML =
+    `<p>${h(cfg.orgName || "")}${cfg.contactEmail ? ` · Questions? <a href="mailto:${h(cfg.contactEmail)}">${h(cfg.contactEmail)}</a>` : ""}</p>`;
+
+  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase) {
+    $app.innerHTML = `<div class="card stack" style="max-width:640px">
+      <span class="eyebrow">Setup needed</span>
+      <h1>Almost there</h1>
+      <p>Open <code>config.js</code> and paste your Supabase project URL and anon key, then reload this page.
+      The <code>README.md</code> file walks through every step.</p></div>`;
+    return;
+  }
+
+  const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+    auth: { flowType: "implicit", detectSessionInUrl: true, persistSession: true, autoRefreshToken: true },
+  });
+
+  // ---------- state ----------
+  const S = {
+    session: null,
+    profile: null,
+    view: "events",
+    step: 0,
+    pendingShift: null,
+    events: [], shifts: [], fill: {}, mine: new Set(),
+    category: "",
+    adminEvents: [], adminShowPast: false,
+    editing: null,       // event being edited (object) or {} for new
+    rosterEvent: null,   // event id
+    volunteers: [], volSearch: "", volOpen: null,
+  };
+  const isAdmin = () => !!S.profile?.is_admin;
+  const onboarded = () => !!S.profile?.onboarding_completed_at;
+
+  // ---------- navigation ----------
+  function renderNav() {
+    const item = (view, label) => `<button type="button" data-action="go" data-view="${view}" ${S.view === view || (view === "admin-events" && ["admin-edit", "admin-roster"].includes(S.view)) ? 'aria-current="page"' : ""}>${label}</button>`;
+    let html = item("events", "Opportunities");
+    if (S.session) {
+      html += item("my", "My shifts") + item("profile", onboarded() ? "My profile" : "Get started");
+      if (isAdmin()) html += `<span class="sep" aria-hidden="true"></span>` + item("admin-events", "Manage events") + item("admin-volunteers", "Volunteers");
+      html += `<button type="button" data-action="signout" title="${h(S.session.user.email)}">Sign out</button>`;
+    } else {
+      html += `<button type="button" class="btn sm" data-action="go" data-view="signin">Sign in / Join</button>`;
+    }
+    $nav.innerHTML = html;
+  }
+
+  async function go(view, opts = {}) {
+    const needsAuth = ["my", "profile"].includes(view);
+    const needsAdmin = view.startsWith("admin");
+    if (needsAuth && !S.session) view = "signin";
+    if (needsAdmin && !isAdmin()) view = "events";
+    S.view = view;
+    try { sessionStorage.setItem("vh:view", view); } catch {}
+    renderNav();
+    $app.innerHTML = `<p class="muted">Loading…</p>`;
+    try {
+      await VIEWS[view](opts);
+    } catch (e) {
+      console.error(e);
+      $app.innerHTML = `<div class="card stack"><h2>We couldn't load this page</h2><p class="muted">${h(errMsg(e))}</p>
+        <div><button class="btn" data-action="go" data-view="${h(view)}">Try again</button></div></div>`;
+    }
+    if (!opts.keepScroll) window.scrollTo(0, 0);
+  }
+
+  // ---------- data ----------
+  async function loadProfile() {
+    if (!S.session) { S.profile = null; return; }
+    const { data, error } = await sb.from("profiles").select("*").eq("id", S.session.user.id).maybeSingle();
+    if (error) throw error;
+    S.profile = data;
+  }
+
+  async function loadOpportunities() {
+    const nowIso = new Date().toISOString();
+    const { data: events, error } = await sb.from("events").select("*").eq("is_published", true).gte("ends_at", nowIso).order("starts_at");
+    if (error) throw error;
+    const ids = events.map((e) => e.id);
+    let shifts = [];
+    if (ids.length) {
+      const r = await sb.from("shifts").select("*").in("event_id", ids).order("starts_at");
+      if (r.error) throw r.error;
+      shifts = r.data;
+    }
+    const f = await sb.rpc("shift_fill");
+    if (f.error) throw f.error;
+    S.fill = Object.fromEntries(f.data.map((r) => [r.shift_id, r.filled]));
+    S.mine = new Set();
+    if (S.session) {
+      const m = await sb.from("signups").select("shift_id").eq("volunteer_id", S.session.user.id);
+      if (m.error) throw m.error;
+      m.data.forEach((r) => S.mine.add(r.shift_id));
+    }
+    S.events = events; S.shifts = shifts;
+  }
+
+  // ---------- views ----------
+  const VIEWS = {};
+
+  VIEWS.events = async () => {
+    await loadOpportunities();
+    const cats = [...new Set(S.events.map((e) => e.category).filter(Boolean))].sort();
+    const list = S.events.filter((e) => !S.category || e.category === S.category);
+    const banner = S.session && !onboarded()
+      ? `<div class="banner"><div><strong>Finish your volunteer profile</strong><p class="small">It takes about 5 minutes, and you'll need it before you can sign up for a shift.</p></div>
+          <button class="btn" data-action="go" data-view="profile">Complete profile</button></div>` : "";
+    $app.innerHTML = `<div class="stack-lg">
+      <section class="hero">
+        <span class="eyebrow">Volunteer opportunities</span>
+        <h1>${h(cfg.tagline || "Find a way to help")}</h1>
+        <p>Pick an event below and choose the shift that fits your schedule. ${S.session ? "" : "You'll create a free volunteer account the first time you sign up."}</p>
+      </section>
+      ${banner}
+      ${cats.length > 1 ? `<div class="row"><label class="row" style="font-weight:400">Show
+        <select id="cat-filter" data-change="category" style="width:auto">
+          <option value="">All types</option>${cats.map((c) => `<option ${c === S.category ? "selected" : ""}>${h(c)}</option>`).join("")}
+        </select></label></div>` : ""}
+      <div class="stack">
+        ${list.length ? list.map(eventCard).join("") : `<div class="empty"><h3>No upcoming opportunities right now</h3><p>New events are added regularly. Check back soon.</p></div>`}
+      </div></div>`;
+  };
+
+  function eventCard(ev) {
+    const d = new Date(ev.starts_at);
+    const shifts = S.shifts.filter((s) => s.event_id === ev.id);
+    return `<article class="card event">
+      <div class="datechip" aria-hidden="true">
+        <span class="mon">${h(d.toLocaleDateString(undefined, { month: "short" }))}</span>
+        <span class="day">${d.getDate()}</span>
+        <span class="dow">${h(d.toLocaleDateString(undefined, { weekday: "short" }))}</span>
+      </div>
+      <div class="event-body">
+        <div class="row">${ev.category ? `<span class="chip">${h(ev.category)}</span>` : ""}</div>
+        <h2>${h(ev.title)}</h2>
+        <div class="meta"><span>🕒 ${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>📍 ${h(ev.location)}</span>` : ""}</div>
+        ${ev.description ? `<p class="desc">${h(ev.description)}</p>` : ""}
+        <div class="shifts">
+          ${shifts.length ? shifts.map((s) => shiftRow(s, ev)).join("") : `<p class="muted small">Shifts for this event will be posted soon.</p>`}
+        </div>
+      </div></article>`;
+  }
+
+  function shiftRow(s, ev) {
+    const filled = S.fill[s.id] || 0;
+    const left = Math.max(0, s.capacity - filled);
+    const mine = S.mine.has(s.id);
+    const started = new Date(s.starts_at) < new Date();
+    const pct = Math.min(100, Math.round((filled / s.capacity) * 100));
+    let action;
+    if (mine) action = `<div class="row"><span class="chip ok">✓ You're signed up</span><button class="btn sm quiet" data-action="cancel-shift" data-id="${s.id}">Cancel</button></div>`;
+    else if (started) action = `<span class="chip off">Started</span>`;
+    else if (left === 0) action = `<span class="chip off">Full</span>`;
+    else action = `<button class="btn sm" data-action="signup" data-id="${s.id}">Sign up</button>`;
+    return `<div class="shift ${mine ? "mine" : ""}">
+      <div class="stack" style="gap:4px">
+        <span class="shift-title">${h(s.role)}</span>
+        <span class="small muted num">${h(fmtTime(s.starts_at))}–${h(fmtTime(s.ends_at))}${new Date(s.starts_at).toDateString() !== new Date(ev.starts_at).toDateString() ? " · " + h(fmtDate(s.starts_at)) : ""}</span>
+        <span class="spots num"><span class="meter ${left === 0 ? "full" : ""}"><span style="width:${pct}%"></span></span>${left === 0 ? "No spots left" : `${left} of ${s.capacity} spot${s.capacity === 1 ? "" : "s"} open`}</span>
+        ${s.notes ? `<span class="small muted">${h(s.notes)}</span>` : ""}
+      </div>
+      <div>${action}</div></div>`;
+  }
+
+  VIEWS.signin = async () => {
+    if (S.session) return go("events");
+    $app.innerHTML = `<div class="card stack" style="max-width:520px;margin-inline:auto">
+      <span class="eyebrow">Sign in or join</span>
+      <h1>Volunteer with ${h(cfg.orgName || "us")}</h1>
+      <p class="muted">Enter your email and we'll send you a secure sign-in link. No password needed. New here? The same link creates your account.</p>
+      ${S.pendingShift ? `<p class="panel small">After you sign in, finish your profile and you can claim the shift you picked.</p>` : ""}
+      <form data-form="signin" class="stack">
+        <label for="signin-email">Email address<input id="signin-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label>
+        <button class="btn" type="submit">Email me a sign-in link</button>
+      </form>
+      <div id="signin-sent" hidden class="panel"><strong>Check your inbox.</strong> <span class="muted">Open the link we sent on this device to finish signing in. It can take a minute to arrive; check spam if you don't see it.</span></div>
+    </div>`;
+  };
+
+  // ----- onboarding / profile -----
+  const STEPS = ["About you", "Interests & availability", "Emergency contact", "Agreements"];
+
+  VIEWS.profile = async (opts = {}) => {
+    if (!opts.draft || !S.profile) await loadProfile();
+    const p = S.profile || {};
+    const checks = (name, options, selected) => `<div class="checks">${options.map((o, i) => `
+      <label class="check" for="${name}-${i}"><input type="checkbox" id="${name}-${i}" name="${name}" value="${h(o)}" ${(selected || []).includes(o) ? "checked" : ""}><span>${h(o)}</span></label>`).join("")}</div>`;
+    const sel = (v, opts) => opts.map((o) => `<option ${o === v ? "selected" : ""}>${h(o)}</option>`).join("");
+    const done = onboarded();
+
+    $app.innerHTML = `<div class="stack-lg" style="max-width:820px">
+      <section class="hero">
+        <span class="eyebrow">${done ? "Your volunteer profile" : "Volunteer onboarding"}</span>
+        <h1>${done ? `Hi ${h((p.full_name || "").split(" ")[0] || "there")}` : "Welcome! Let's get you set up"}</h1>
+        <p>${done ? "Keep your details up to date so our coordinators can reach you." : "Four short steps. Your answers help us match you with the right roles and keep everyone safe."}</p>
+      </section>
+      ${done ? statusPanel(p) : ""}
+      <ol class="steps" aria-label="Onboarding steps">${STEPS.map((t, i) => `<li><button type="button" data-action="step" data-step="${i}" ${i === S.step ? 'aria-current="step"' : ""} class="${i < S.step || done ? "done" : ""}"><span class="n">${done || i < S.step ? "✓" : i + 1}</span>${t}</button></li>`).join("")}</ol>
+
+      <form data-form="profile" class="card stack" novalidate>
+        <fieldset data-step="0" class="stack" ${S.step !== 0 ? "hidden" : ""}>
+          <legend><h2>About you</h2></legend>
+          <div class="grid-2">
+            <label for="full_name">Full name<input id="full_name" name="full_name" type="text" autocomplete="name" required value="${h(p.full_name)}"></label>
+            <label for="pronouns">Pronouns <span class="hint">Optional</span><input id="pronouns" name="pronouns" type="text" value="${h(p.pronouns)}"></label>
+            <label for="phone">Mobile phone<input id="phone" name="phone" type="tel" autocomplete="tel" required value="${h(p.phone)}"></label>
+            <label for="city">City / neighborhood<input id="city" name="city" type="text" autocomplete="address-level2" value="${h(p.city)}"></label>
+            <label for="age_group">Age<select id="age_group" name="age_group" required><option value="">Choose…</option>${sel(p.age_group, ["18+", "16-17", "under 16"])}</select>
+              <span class="hint">Volunteers under 18 need a parent or guardian to sign the waiver.</span></label>
+            <label for="how_heard">How did you hear about us?<select id="how_heard" name="how_heard"><option value="">Choose…</option>${sel(p.how_heard, cfg.howHeard || [])}</select></label>
+          </div>
+        </fieldset>
+
+        <fieldset data-step="1" class="stack" ${S.step !== 1 ? "hidden" : ""}>
+          <legend><h2>Interests & availability</h2></legend>
+          <div class="stack"><strong>What would you like to help with?</strong>${checks("interests", cfg.interests || [], p.interests)}</div>
+          <div class="stack"><strong>When are you usually available?</strong>${checks("availability", cfg.availability || [], p.availability)}</div>
+          <div class="grid-2">
+            <label for="skills">Skills or experience <span class="hint">Cooking, teaching, first aid, a truck…</span><textarea id="skills" name="skills">${h(p.skills)}</textarea></label>
+            <label for="languages">Languages you speak<input id="languages" name="languages" type="text" value="${h(p.languages)}"></label>
+          </div>
+        </fieldset>
+
+        <fieldset data-step="2" class="stack" ${S.step !== 2 ? "hidden" : ""}>
+          <legend><h2>Emergency contact</h2></legend>
+          <p class="muted">Who should we call if something happens while you're volunteering?</p>
+          <div class="grid-2">
+            <label for="emergency_name">Contact name<input id="emergency_name" name="emergency_name" type="text" required value="${h(p.emergency_name)}"></label>
+            <label for="emergency_phone">Contact phone<input id="emergency_phone" name="emergency_phone" type="tel" required value="${h(p.emergency_phone)}"></label>
+            <label for="emergency_relation">Relationship to you<input id="emergency_relation" name="emergency_relation" type="text" placeholder="Parent, partner, friend…" value="${h(p.emergency_relation)}"></label>
+          </div>
+        </fieldset>
+
+        <fieldset data-step="3" class="stack" ${S.step !== 3 ? "hidden" : ""}>
+          <legend><h2>Agreements</h2></legend>
+          <div class="stack"><strong>Volunteer code of conduct</strong><ul class="conduct">${(cfg.codeOfConduct || []).map((c) => `<li>${h(c)}</li>`).join("")}</ul></div>
+          <label class="check" for="agreed_code_of_conduct"><input type="checkbox" id="agreed_code_of_conduct" name="agreed_code_of_conduct" required ${p.agreed_code_of_conduct ? "checked" : ""}><span>I have read and agree to follow the code of conduct.</span></label>
+          <div class="stack"><strong>Liability waiver</strong><div class="waiver" tabindex="0">${h(cfg.waiverText || "")}</div></div>
+          <label for="waiver_signed_name">Type your full name to sign the waiver
+            <span class="hint">If you're under 18, a parent or guardian types their name here.</span>
+            <input id="waiver_signed_name" name="waiver_signed_name" type="text" required value="${h(p.waiver_signed_name)}"></label>
+          ${p.waiver_signed_at ? `<p class="small muted">Signed ${h(fmtDate(p.waiver_signed_at))}</p>` : ""}
+          <label class="check" for="photo_consent"><input type="checkbox" id="photo_consent" name="photo_consent" ${p.photo_consent ? "checked" : ""}><span>You may use photos of me taken at events in newsletters and social media. <span class="muted">(Optional)</span></span></label>
+        </fieldset>
+
+        <div class="form-foot">
+          <button type="button" class="btn quiet" data-action="step" data-step="${S.step - 1}" ${S.step === 0 ? "hidden" : ""}>Back</button>
+          <span></span>
+          ${done ? `<button type="submit" class="btn" data-submit="save">Save changes</button>` : ""}
+          ${S.step < STEPS.length - 1 ? `<button type="button" class="btn ${done ? "ghost" : ""}" data-action="next-step">Next: ${STEPS[S.step + 1]}</button>`
+            : done ? "" : `<button type="submit" class="btn" data-submit="finish">Finish onboarding</button>`}
+        </div>
+      </form></div>`;
+  };
+
+  function statusPanel(p) {
+    const item = (ok, label, todo) => `<div><span class="chip ${ok ? "ok" : "warn"}">${ok ? "✓" : "•"} ${label}</span>${!ok && todo ? `<p class="small muted" style="margin-top:4px">${todo}</p>` : ""}</div>`;
+    return `<div class="panel stack"><strong>Your onboarding checklist</strong><div class="grid-2">
+      ${item(true, "Profile complete")}
+      ${item(!!p.waiver_signed_at, "Waiver signed")}
+      ${item(p.orientation_completed, "Orientation", "A coordinator will mark this after your first orientation session.")}
+      ${p.background_check !== "not required" ? item(p.background_check === "cleared", "Background check " + (p.background_check === "cleared" ? "cleared" : "pending"), "We'll contact you about this.") : ""}
+    </div></div>`;
+  }
+
+  function collectProfile(form) {
+    const fd = new FormData(form);
+    const text = ["full_name", "pronouns", "phone", "city", "age_group", "how_heard", "skills", "languages", "emergency_name", "emergency_phone", "emergency_relation", "waiver_signed_name"];
+    const out = {};
+    text.forEach((k) => (out[k] = String(fd.get(k) || "").trim()));
+    out.interests = fd.getAll("interests");
+    out.availability = fd.getAll("availability");
+    out.agreed_code_of_conduct = fd.get("agreed_code_of_conduct") === "on";
+    out.photo_consent = fd.get("photo_consent") === "on";
+    return out;
+  }
+
+  function validateStep(form, i) {
+    const fs = form.querySelector(`fieldset[data-step="${i}"]`);
+    for (const el of fs.querySelectorAll("[required]")) {
+      if (!el.checkValidity()) { fs.hidden = false; el.reportValidity(); el.focus(); return false; }
+    }
+    return true;
+  }
+
+  async function saveProfile(form, finish) {
+    const done = onboarded();
+    if (finish || done) {
+      for (let i = 0; i < STEPS.length; i++) {
+        const fs = form.querySelector(`fieldset[data-step="${i}"]`);
+        if ([...fs.querySelectorAll("[required]")].some((el) => !el.checkValidity())) {
+          rememberDraft(); S.step = i;
+          await go("profile", { draft: true, keepScroll: true });
+          validateStep($app.querySelector('form[data-form="profile"]'), i);
+          return;
+        }
+      }
+    }
+    const data = collectProfile(form);
+    if (data.waiver_signed_name && data.waiver_signed_name !== S.profile.waiver_signed_name) data.waiver_signed_at = new Date().toISOString();
+    if (finish && !done) data.onboarding_completed_at = new Date().toISOString();
+    const btns = form.querySelectorAll("button"); btns.forEach((b) => (b.disabled = true));
+    const { error } = await sb.from("profiles").update(data).eq("id", S.session.user.id);
+    btns.forEach((b) => (b.disabled = false));
+    if (error) return toast(errMsg(error), true);
+    await loadProfile();
+    if (finish && !done) {
+      toast("You're all set. Welcome aboard!");
+      S.step = 0;
+      if (S.pendingShift) { const id = S.pendingShift; S.pendingShift = null; await go("events"); return signup(id); }
+      return go("events");
+    }
+    toast("Profile saved");
+    go("profile", { keepScroll: true });
+  }
+
+  // Changing steps re-renders, so keep typed answers by saving a draft into S.profile first.
+  function rememberDraft() {
+    const form = $app.querySelector('form[data-form="profile"]');
+    if (form && S.profile) S.profile = { ...S.profile, ...collectProfile(form) };
+  }
+
+  // ----- my shifts -----
+  VIEWS.my = async () => {
+    const { data, error } = await sb.from("signups")
+      .select("id, checked_in, shift:shifts(id, role, starts_at, ends_at, notes, event:events(title, location, description))")
+      .eq("volunteer_id", S.session.user.id);
+    if (error) throw error;
+    const rows = data.filter((r) => r.shift && r.shift.event).sort((a, b) => new Date(a.shift.starts_at) - new Date(b.shift.starts_at));
+    const now = new Date();
+    const upcoming = rows.filter((r) => new Date(r.shift.ends_at) >= now);
+    const past = rows.filter((r) => new Date(r.shift.ends_at) < now).reverse();
+    const served = past.filter((r) => r.checked_in).reduce((t, r) => t + hours(r.shift.starts_at, r.shift.ends_at), 0);
+
+    const card = (r, isPast) => `<div class="shift ${isPast ? "" : "mine"}">
+      <div class="stack" style="gap:4px">
+        <span class="shift-title">${h(r.shift.event.title)} · ${h(r.shift.role)}</span>
+        <span class="small muted num">${h(fmtRange(r.shift.starts_at, r.shift.ends_at))}</span>
+        ${r.shift.event.location ? `<span class="small muted">📍 ${h(r.shift.event.location)}</span>` : ""}
+        ${r.shift.notes ? `<span class="small muted">${h(r.shift.notes)}</span>` : ""}
+      </div>
+      <div class="row">${isPast
+        ? (r.checked_in ? `<span class="chip ok">✓ Attended</span>` : `<span class="chip off">Not checked in</span>`)
+        : `<a class="btn sm quiet" target="_blank" rel="noopener" href="${h(gcalLink(`${r.shift.event.title} (${r.shift.role})`, r.shift.starts_at, r.shift.ends_at, r.shift.event.location, "Volunteer shift with " + (cfg.orgName || "")))}">Add to calendar</a>
+           <button class="btn sm quiet" data-action="cancel-shift" data-id="${r.shift.id}">Cancel</button>`}</div></div>`;
+
+    $app.innerHTML = `<div class="stack-lg">
+      <section class="hero"><span class="eyebrow">My shifts</span><h1>Your volunteer schedule</h1></section>
+      <div class="stats">
+        <div class="stat"><span class="muted small">Upcoming shifts</span><b>${upcoming.length}</b></div>
+        <div class="stat"><span class="muted small">Shifts completed</span><b>${past.filter((r) => r.checked_in).length}</b></div>
+        <div class="stat"><span class="muted small">Hours served</span><b>${served % 1 ? served.toFixed(1) : served}</b></div>
+      </div>
+      <section class="stack"><h2>Coming up</h2>
+        ${upcoming.length ? `<div class="shifts">${upcoming.map((r) => card(r, false)).join("")}</div>`
+          : `<div class="empty"><p>You haven't signed up for anything yet.</p><p style="margin-top:12px"><button class="btn" data-action="go" data-view="events">Browse opportunities</button></p></div>`}
+      </section>
+      ${past.length ? `<section class="stack"><h2>Past shifts</h2><div class="shifts">${past.map((r) => card(r, true)).join("")}</div></section>` : ""}
+    </div>`;
+  };
+
+  async function signup(shiftId) {
+    if (!S.session) { S.pendingShift = shiftId; return go("signin"); }
+    if (!onboarded()) { S.pendingShift = shiftId; toast("Please finish your profile first. It only takes a few minutes."); return go("profile"); }
+    const { error } = await sb.rpc("sign_up_for_shift", { p_shift: shiftId });
+    if (error) { toast(errMsg(error), true); return go(S.view, { keepScroll: true }); }
+    toast("You're signed up. Thank you!");
+    go(S.view, { keepScroll: true });
+  }
+
+  async function cancelSignup(shiftId) {
+    if (!window.confirm("Cancel this shift? Your spot will open up for someone else.")) return;
+    const { error } = await sb.from("signups").delete().eq("shift_id", shiftId).eq("volunteer_id", S.session.user.id);
+    if (error) return toast(errMsg(error), true);
+    toast("Shift cancelled");
+    go(S.view, { keepScroll: true });
+  }
+
+  // ----- admin: events -----
+  VIEWS["admin-events"] = async () => {
+    let q = sb.from("events").select("*, shifts(id, capacity)").order("starts_at", { ascending: !S.adminShowPast });
+    q = S.adminShowPast ? q.lt("ends_at", new Date().toISOString()) : q.gte("ends_at", new Date().toISOString());
+    const [{ data, error }, fill] = await Promise.all([q, sb.rpc("shift_fill")]);
+    if (error) throw error;
+    if (fill.error) throw fill.error;
+    S.fill = Object.fromEntries(fill.data.map((r) => [r.shift_id, r.filled]));
+    S.adminEvents = data;
+    const rows = data.map((e) => {
+      const cap = e.shifts.reduce((t, s) => t + s.capacity, 0);
+      const filled = e.shifts.reduce((t, s) => t + (S.fill[s.id] || 0), 0);
+      return `<tr>
+        <td><strong>${h(e.title)}</strong>${e.category ? `<br><span class="small muted">${h(e.category)}</span>` : ""}</td>
+        <td class="num">${h(fmtRange(e.starts_at, e.ends_at))}</td>
+        <td>${e.is_published ? `<span class="chip ok">Published</span>` : `<span class="chip off">Draft</span>`}</td>
+        <td class="num">${e.shifts.length}</td>
+        <td class="num">${filled} / ${cap}</td>
+        <td><div class="row" style="gap:6px;flex-wrap:nowrap">
+          <button class="btn sm" data-action="roster" data-id="${e.id}">Roster</button>
+          <button class="btn sm quiet" data-action="edit-event" data-id="${e.id}">Edit</button>
+          <button class="btn sm quiet" data-action="dup-event" data-id="${e.id}" title="Copy this event to a new date">Duplicate</button>
+        </div></td></tr>`;
+    }).join("");
+    $app.innerHTML = `<div class="stack-lg">
+      <div class="spread"><div class="hero"><span class="eyebrow">Admin</span><h1>Manage events</h1></div>
+        <button class="btn" data-action="new-event">+ New event</button></div>
+      <div class="row">
+        <button class="btn sm ${S.adminShowPast ? "quiet" : ""}" data-action="admin-past" data-past="0">Upcoming</button>
+        <button class="btn sm ${S.adminShowPast ? "" : "quiet"}" data-action="admin-past" data-past="1">Past</button>
+      </div>
+      ${data.length ? `<div class="table-wrap"><table><thead><tr><th>Event</th><th>When</th><th>Status</th><th>Shifts</th><th>Filled</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<div class="empty"><p>No ${S.adminShowPast ? "past" : "upcoming"} events.</p>${S.adminShowPast ? "" : `<p style="margin-top:12px"><button class="btn" data-action="new-event">Create your first event</button></p>`}</div>`}
+    </div>`;
+  };
+
+  VIEWS["admin-edit"] = async () => {
+    const e = S.editing || {};
+    let shifts = e.shifts || [];
+    if (e.id && !e._dup) {
+      const r = await sb.from("shifts").select("*").eq("event_id", e.id).order("starts_at");
+      if (r.error) throw r.error;
+      shifts = r.data;
+    }
+    const isNew = !e.id || e._dup;
+    $app.innerHTML = `<div class="stack-lg" style="max-width:900px">
+      <div class="hero"><button class="linkish small" data-action="go" data-view="admin-events" style="justify-self:start">← All events</button>
+        <h1>${isNew ? "New event" : "Edit event"}</h1></div>
+      <form data-form="event" class="card stack" novalidate>
+        <div class="grid-2">
+          <label for="ev-title">Event name<input id="ev-title" name="title" type="text" required value="${h(e.title)}" placeholder="Saturday food distribution"></label>
+          <label for="ev-category">Type <span class="hint">Used to filter, e.g. Food pantry</span><input id="ev-category" name="category" type="text" list="cat-list" value="${h(e.category)}">
+            <datalist id="cat-list">${(cfg.interests || []).map((i) => `<option value="${h(i)}">`).join("")}</datalist></label>
+          <label for="ev-start">Starts<input id="ev-start" name="starts_at" type="datetime-local" required value="${h(toLocalInput(e.starts_at))}"></label>
+          <label for="ev-end">Ends<input id="ev-end" name="ends_at" type="datetime-local" required value="${h(toLocalInput(e.ends_at))}"></label>
+        </div>
+        <label for="ev-location">Location<input id="ev-location" name="location" type="text" value="${h(e.location)}" placeholder="Address, room, or meeting point"></label>
+        <label for="ev-desc">Description <span class="hint">What volunteers will do, what to wear or bring, parking…</span><textarea id="ev-desc" name="description" rows="5">${h(e.description)}</textarea></label>
+        <label class="check" for="ev-pub" style="max-width:420px"><input type="checkbox" id="ev-pub" name="is_published" ${e.is_published !== false ? "checked" : ""}><span><strong>Published</strong><br><span class="small muted">Visible to volunteers. Uncheck to keep it as a draft.</span></span></label>
+
+        <div class="spread"><h2>Shifts</h2><button type="button" class="btn sm ghost" data-action="add-shift">+ Add shift</button></div>
+        <p class="small muted" style="margin-top:-8px">Each shift is a role with a time and a number of spots. Volunteers pick a shift, not the whole event.</p>
+        <div id="shift-list" class="stack">${shifts.map((s, i) => shiftEditor(s, i)).join("")}</div>
+
+        <div class="form-foot">
+          ${!isNew ? `<button type="button" class="btn danger" data-action="delete-event" data-id="${e.id}">Delete event</button>` : "<span></span>"}
+          <div class="row"><button type="button" class="btn quiet" data-action="go" data-view="admin-events">Cancel</button>
+          <button type="submit" class="btn">Save event</button></div>
+        </div>
+      </form></div>`;
+    if (!shifts.length) addShiftRow();
+  };
+
+  let shiftKey = 1000;
+  function shiftEditor(s, i) {
+    const k = s.id || `new${i}-${shiftKey++}`;
+    return `<div class="shift-edit" data-shift="${h(k)}" data-id="${h(s.id || "")}">
+      <label class="role" for="sr-${k}">Role<input id="sr-${k}" name="role" type="text" required value="${h(s.role || "General volunteer")}"></label>
+      <label for="ss-${k}">Starts<input id="ss-${k}" name="starts_at" type="datetime-local" required value="${h(toLocalInput(s.starts_at))}"></label>
+      <label for="se-${k}">Ends<input id="se-${k}" name="ends_at" type="datetime-local" required value="${h(toLocalInput(s.ends_at))}"></label>
+      <label for="sc-${k}">Spots<input id="sc-${k}" name="capacity" type="number" min="1" required value="${h(s.capacity || 5)}"></label>
+      <button type="button" class="btn sm danger" data-action="remove-shift" aria-label="Remove shift">Remove</button>
+      <label class="notes" for="sn-${k}">Notes for volunteers <span class="hint">Optional</span><input id="sn-${k}" name="notes" type="text" value="${h(s.notes || "")}" placeholder="e.g. Must be able to lift 25 lbs"></label>
+    </div>`;
+  }
+  function addShiftRow() {
+    const list = document.getElementById("shift-list");
+    const form = $app.querySelector('form[data-form="event"]');
+    const last = list.lastElementChild;
+    const start = last ? fromLocalInput(last.querySelector('[name="ends_at"]').value) : fromLocalInput(form.starts_at.value);
+    let end = null;
+    if (start) {
+      const evEnd = fromLocalInput(form.ends_at.value);
+      end = evEnd && new Date(evEnd) > new Date(start) && !last ? evEnd : new Date(new Date(start).getTime() + 2 * 36e5).toISOString();
+    }
+    list.insertAdjacentHTML("beforeend", shiftEditor({ starts_at: start, ends_at: end }, list.children.length));
+  }
+
+  async function saveEvent(form) {
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    const fd = new FormData(form);
+    const ev = {
+      title: String(fd.get("title")).trim(), category: String(fd.get("category") || "").trim(),
+      location: String(fd.get("location") || "").trim(), description: String(fd.get("description") || "").trim(),
+      starts_at: fromLocalInput(fd.get("starts_at")), ends_at: fromLocalInput(fd.get("ends_at")),
+      is_published: fd.get("is_published") === "on",
+    };
+    if (new Date(ev.ends_at) < new Date(ev.starts_at)) return toast("The event ends before it starts. Check the times.", true);
+    const shiftEls = [...form.querySelectorAll(".shift-edit")];
+    const shifts = shiftEls.map((el) => ({
+      id: el.dataset.id || null,
+      role: el.querySelector('[name="role"]').value.trim(),
+      starts_at: fromLocalInput(el.querySelector('[name="starts_at"]').value),
+      ends_at: fromLocalInput(el.querySelector('[name="ends_at"]').value),
+      capacity: parseInt(el.querySelector('[name="capacity"]').value, 10),
+      notes: el.querySelector('[name="notes"]').value.trim(),
+    }));
+    if (shifts.some((s) => new Date(s.ends_at) <= new Date(s.starts_at))) return toast("A shift ends before it starts. Check the shift times.", true);
+
+    const editing = S.editing || {};
+    const isNew = !editing.id || editing._dup;
+    const submit = form.querySelector('button[type="submit"]'); submit.disabled = true;
+    try {
+      let eventId = editing.id;
+      if (isNew) {
+        const r = await sb.from("events").insert(ev).select("id").single();
+        if (r.error) throw r.error;
+        eventId = r.data.id;
+      } else {
+        const r = await sb.from("events").update(ev).eq("id", eventId);
+        if (r.error) throw r.error;
+      }
+      if (!isNew) {
+        const keep = shifts.filter((s) => s.id).map((s) => s.id);
+        const existing = await sb.from("shifts").select("id").eq("event_id", eventId);
+        if (existing.error) throw existing.error;
+        const remove = existing.data.map((r) => r.id).filter((id) => !keep.includes(id));
+        if (remove.length) {
+          const taken = remove.reduce((t, id) => t + (S.fill[id] || 0), 0);
+          if (taken && !window.confirm(`You removed shifts that ${taken} volunteer(s) signed up for. Their sign-ups will be deleted. Continue?`)) { submit.disabled = false; return; }
+          const d = await sb.from("shifts").delete().in("id", remove);
+          if (d.error) throw d.error;
+        }
+      }
+      for (const s of shifts) {
+        const { id, ...body } = s;
+        const r = id && !isNew ? await sb.from("shifts").update(body).eq("id", id) : await sb.from("shifts").insert({ ...body, event_id: eventId });
+        if (r.error) throw r.error;
+      }
+      toast("Event saved");
+      S.editing = null;
+      go("admin-events");
+    } catch (e) {
+      submit.disabled = false;
+      toast(errMsg(e), true);
+    }
+  }
+
+  // ----- admin: roster -----
+  VIEWS["admin-roster"] = async () => {
+    const id = S.rosterEvent;
+    const [evR, shR] = await Promise.all([
+      sb.from("events").select("*").eq("id", id).single(),
+      sb.from("shifts").select("*, signups(id, checked_in, created_at, volunteer:profiles(id, full_name, email, phone, orientation_completed, emergency_name, emergency_phone))").eq("event_id", id).order("starts_at"),
+    ]);
+    if (evR.error) throw evR.error;
+    if (shR.error) throw shR.error;
+    const ev = evR.data, shifts = shR.data;
+    const everyone = shifts.flatMap((s) => s.signups.map((g) => ({ ...g, shift: s })));
+    S._roster = { ev, everyone };
+    const emails = [...new Set(everyone.map((g) => g.volunteer?.email).filter(Boolean))];
+
+    $app.innerHTML = `<div class="stack-lg">
+      <div class="hero"><button class="linkish small" data-action="go" data-view="admin-events" style="justify-self:start">← All events</button>
+        <span class="eyebrow">Roster</span><h1>${h(ev.title)}</h1>
+        <div class="meta"><span>🕒 ${h(fmtRange(ev.starts_at, ev.ends_at))}</span>${ev.location ? `<span>📍 ${h(ev.location)}</span>` : ""}</div></div>
+      <div class="row">
+        <button class="btn sm" data-action="copy-emails" data-emails="${h(emails.join(", "))}" ${emails.length ? "" : "disabled"}>Copy all ${emails.length} email${emails.length === 1 ? "" : "s"}</button>
+        <button class="btn sm quiet" data-action="roster-csv" ${everyone.length ? "" : "disabled"}>Download CSV</button>
+        <button class="btn sm quiet" data-action="edit-event" data-id="${ev.id}">Edit event</button>
+      </div>
+      ${shifts.length ? shifts.map((s) => `<section class="stack">
+        <div class="spread"><h2>${h(s.role)} <span class="muted small num">${h(fmtTime(s.starts_at))}–${h(fmtTime(s.ends_at))}</span></h2>
+          <span class="chip ${s.signups.length >= s.capacity ? "ok" : "warn"} num">${s.signups.length} / ${s.capacity} filled</span></div>
+        ${s.signups.length ? `<div class="table-wrap"><table><thead><tr><th>Checked in</th><th>Name</th><th>Email</th><th>Phone</th><th>Emergency contact</th><th>Orientation</th><th></th></tr></thead><tbody>
+          ${s.signups.map((g) => `<tr>
+            <td><input type="checkbox" aria-label="Checked in" data-change="checkin" data-id="${g.id}" ${g.checked_in ? "checked" : ""}></td>
+            <td><strong>${h(g.volunteer?.full_name || "(no name)")}</strong></td>
+            <td>${h(g.volunteer?.email)}</td><td class="num">${h(g.volunteer?.phone)}</td>
+            <td class="small">${h(g.volunteer?.emergency_name)}${g.volunteer?.emergency_phone ? "<br>" + h(g.volunteer.emergency_phone) : ""}</td>
+            <td>${g.volunteer?.orientation_completed ? `<span class="chip ok">Done</span>` : `<span class="chip warn">Not yet</span>`}</td>
+            <td><button class="btn sm danger" data-action="remove-signup" data-id="${g.id}">Remove</button></td></tr>`).join("")}
+        </tbody></table></div>` : `<p class="muted small">No one has signed up yet.</p>`}
+      </section>`).join("") : `<div class="empty">This event has no shifts yet.</div>`}
+    </div>`;
+  };
+
+  // ----- admin: volunteers -----
+  VIEWS["admin-volunteers"] = async () => {
+    const [{ data, error }, su] = await Promise.all([
+      sb.from("profiles").select("*").order("created_at", { ascending: false }),
+      sb.from("signups").select("volunteer_id, checked_in, shift:shifts(starts_at, ends_at)"),
+    ]);
+    if (error) throw error;
+    if (su.error) throw su.error;
+    const stats = {};
+    su.data.forEach((r) => {
+      const s = (stats[r.volunteer_id] ||= { shifts: 0, hours: 0 });
+      s.shifts++;
+      if (r.checked_in && r.shift) s.hours += hours(r.shift.starts_at, r.shift.ends_at);
+    });
+    S.volunteers = data.map((p) => ({ ...p, _stats: stats[p.id] || { shifts: 0, hours: 0 } }));
+    renderVolunteers();
+  };
+
+  function renderVolunteers() {
+    const q = S.volSearch.toLowerCase();
+    const list = S.volunteers.filter((p) => !q || [p.full_name, p.email, p.phone, p.city, ...(p.interests || [])].join(" ").toLowerCase().includes(q));
+    const total = S.volunteers.length;
+    const onb = S.volunteers.filter((p) => p.onboarding_completed_at).length;
+    const needOrient = S.volunteers.filter((p) => p.onboarding_completed_at && !p.orientation_completed).length;
+    const opt = (v, list) => list.map((o) => `<option ${o === v ? "selected" : ""}>${o}</option>`).join("");
+    $app.innerHTML = `<div class="stack-lg">
+      <div class="hero"><span class="eyebrow">Admin</span><h1>Volunteers</h1></div>
+      <div class="stats">
+        <div class="stat"><span class="muted small">Signed up</span><b>${total}</b></div>
+        <div class="stat"><span class="muted small">Onboarding complete</span><b>${onb}</b></div>
+        <div class="stat"><span class="muted small">Waiting for orientation</span><b>${needOrient}</b></div>
+        <div class="stat"><span class="muted small">Hours served (all time)</span><b>${Math.round(S.volunteers.reduce((t, p) => t + p._stats.hours, 0))}</b></div>
+      </div>
+      <div class="spread">
+        <input id="vol-search" type="search" placeholder="Search name, email, interest…" value="${h(S.volSearch)}" data-input="vol-search" style="max-width:360px" aria-label="Search volunteers">
+        <div class="row">
+          <button class="btn sm" data-action="copy-emails" data-emails="${h(list.filter((p) => p.email).map((p) => p.email).join(", "))}">Copy ${list.length} email${list.length === 1 ? "" : "s"}</button>
+          <button class="btn sm quiet" data-action="vol-csv">Download CSV</button>
+        </div>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Onboarding</th><th>Orientation</th><th>Background check</th><th>Status</th><th>Shifts</th><th>Hours</th></tr></thead><tbody>
+      ${list.map((p) => `<tr>
+        <td><button class="linkish" data-action="vol-open" data-id="${p.id}"><strong>${h(p.full_name || "(not provided yet)")}</strong></button>${p.is_admin ? ` <span class="chip">Admin</span>` : ""}<br><span class="small muted">Joined ${h(fmtDate(p.created_at, { month: "short", day: "numeric", year: "numeric" }))}</span></td>
+        <td class="small">${h(p.email)}<br>${h(p.phone)}</td>
+        <td>${p.onboarding_completed_at ? `<span class="chip ok">Complete</span>` : `<span class="chip warn">In progress</span>`}</td>
+        <td><input type="checkbox" aria-label="Orientation completed" data-change="vol-field" data-field="orientation_completed" data-id="${p.id}" ${p.orientation_completed ? "checked" : ""}></td>
+        <td><select aria-label="Background check" data-change="vol-field" data-field="background_check" data-id="${p.id}">${opt(p.background_check, ["not required", "pending", "cleared"])}</select></td>
+        <td><select aria-label="Status" data-change="vol-field" data-field="status" data-id="${p.id}">${opt(p.status, ["new", "active", "inactive"])}</select></td>
+        <td class="num">${p._stats.shifts}</td><td class="num">${Math.round(p._stats.hours * 10) / 10}</td></tr>
+        ${S.volOpen === p.id ? volDetail(p) : ""}`).join("") || `<tr><td colspan="8" class="muted">No volunteers match your search.</td></tr>`}
+      </tbody></table></div></div>`;
+  }
+
+  function volDetail(p) {
+    const kv = (k, v) => `<div><span>${k}</span>${h(Array.isArray(v) ? v.join(", ") : v) || "—"}</div>`;
+    return `<tr class="detail"><td colspan="8"><div class="stack">
+      <div class="kv">
+        ${kv("Pronouns", p.pronouns)}${kv("Age", p.age_group)}${kv("City", p.city)}${kv("Heard about us", p.how_heard)}
+        ${kv("Interests", p.interests)}${kv("Availability", p.availability)}${kv("Skills", p.skills)}${kv("Languages", p.languages)}
+        ${kv("Emergency contact", [p.emergency_name, p.emergency_relation, p.emergency_phone].filter(Boolean).join(" · "))}
+        ${kv("Code of conduct", p.agreed_code_of_conduct ? "Agreed" : "Not yet")}
+        ${kv("Waiver", p.waiver_signed_at ? `Signed by ${p.waiver_signed_name} on ${fmtDate(p.waiver_signed_at)}` : "Not signed")}
+        ${kv("Photo consent", p.photo_consent ? "Yes" : "No")}
+      </div>
+      <label for="notes-${p.id}">Coordinator notes <span class="hint">Only admins can see these</span>
+        <textarea id="notes-${p.id}" data-notes="${p.id}">${h(p.admin_notes)}</textarea></label>
+      <div class="row">
+        <button class="btn sm" data-action="save-notes" data-id="${p.id}">Save notes</button>
+        <label class="row" style="font-weight:400"><input type="checkbox" data-change="vol-field" data-field="is_admin" data-id="${p.id}" ${p.is_admin ? "checked" : ""} ${p.id === S.session.user.id ? "disabled" : ""}> Admin access</label>
+      </div></div></td></tr>`;
+  }
+
+  // ---------- event delegation ----------
+  document.addEventListener("click", async (ev) => {
+    const el = ev.target.closest("[data-action]");
+    if (!el) return;
+    const a = el.dataset.action, id = el.dataset.id;
+    if (el.tagName === "A" && a === "go") ev.preventDefault();
+    switch (a) {
+      case "go": if (el.dataset.view === "profile" && !onboarded()) S.step = 0; return go(el.dataset.view);
+      case "signout": await sb.auth.signOut(); return;
+      case "signup": return signup(id);
+      case "cancel-shift": return cancelSignup(id);
+      case "step": { rememberDraft(); S.step = Number(el.dataset.step); return go("profile", { draft: true, keepScroll: true }); }
+      case "next-step": {
+        const form = $app.querySelector('form[data-form="profile"]');
+        if (!validateStep(form, S.step)) return;
+        rememberDraft(); S.step++; return go("profile", { draft: true });
+      }
+      case "new-event": S.editing = { is_published: true }; return go("admin-edit");
+      case "edit-event": S.editing = S.adminEvents.find((e) => e.id === id) || S._roster?.ev || { id }; return go("admin-edit");
+      case "dup-event": {
+        const src = S.adminEvents.find((e) => e.id === id);
+        const r = await sb.from("shifts").select("*").eq("event_id", id).order("starts_at");
+        if (r.error) return toast(errMsg(r.error), true);
+        const wk = 7 * 864e5, shift = (iso) => new Date(new Date(iso).getTime() + wk).toISOString();
+        S.editing = { ...src, _dup: true, title: src.title, starts_at: shift(src.starts_at), ends_at: shift(src.ends_at),
+          shifts: r.data.map((s) => ({ ...s, id: null, starts_at: shift(s.starts_at), ends_at: shift(s.ends_at) })) };
+        toast("Copied with dates moved one week later. Adjust and save.");
+        return go("admin-edit");
+      }
+      case "add-shift": return addShiftRow();
+      case "remove-shift": return el.closest(".shift-edit").remove();
+      case "delete-event": {
+        if (!window.confirm("Delete this event, all its shifts and all sign-ups? This can't be undone.")) return;
+        const { error } = await sb.from("events").delete().eq("id", id);
+        if (error) return toast(errMsg(error), true);
+        toast("Event deleted"); S.editing = null; return go("admin-events");
+      }
+      case "admin-past": S.adminShowPast = el.dataset.past === "1"; return go("admin-events");
+      case "roster": S.rosterEvent = id; return go("admin-roster");
+      case "remove-signup": {
+        if (!window.confirm("Remove this volunteer from the shift?")) return;
+        const { error } = await sb.from("signups").delete().eq("id", id);
+        if (error) return toast(errMsg(error), true);
+        toast("Removed from shift"); return go("admin-roster", { keepScroll: true });
+      }
+      case "copy-emails": return copyText(el.dataset.emails);
+      case "roster-csv": {
+        const { ev: e, everyone } = S._roster;
+        return downloadCsv(`roster-${e.title.replace(/\W+/g, "-").toLowerCase()}.csv`, [
+          ["Shift", "Shift start", "Name", "Email", "Phone", "Emergency contact", "Emergency phone", "Checked in"],
+          ...everyone.map((g) => [g.shift.role, new Date(g.shift.starts_at).toLocaleString(), g.volunteer?.full_name, g.volunteer?.email, g.volunteer?.phone, g.volunteer?.emergency_name, g.volunteer?.emergency_phone, g.checked_in ? "yes" : "no"]),
+        ]);
+      }
+      case "vol-open": S.volOpen = S.volOpen === id ? null : id; return renderVolunteers();
+      case "vol-csv": return downloadCsv("volunteers.csv", [
+        ["Name", "Email", "Phone", "City", "Age", "Interests", "Availability", "Skills", "Languages", "Emergency contact", "Emergency phone", "Onboarded", "Waiver signed", "Orientation", "Background check", "Status", "Photo consent", "Shifts", "Hours", "Joined"],
+        ...S.volunteers.map((p) => [p.full_name, p.email, p.phone, p.city, p.age_group, p.interests, p.availability, p.skills, p.languages, p.emergency_name, p.emergency_phone,
+          p.onboarding_completed_at ? fmtDate(p.onboarding_completed_at) : "", p.waiver_signed_at ? fmtDate(p.waiver_signed_at) : "", p.orientation_completed ? "yes" : "no",
+          p.background_check, p.status, p.photo_consent ? "yes" : "no", p._stats.shifts, Math.round(p._stats.hours * 10) / 10, fmtDate(p.created_at)]),
+      ]);
+      case "save-notes": {
+        const val = $app.querySelector(`[data-notes="${id}"]`).value;
+        const { error } = await sb.from("profiles").update({ admin_notes: val }).eq("id", id);
+        if (error) return toast(errMsg(error), true);
+        const p = S.volunteers.find((v) => v.id === id); if (p) p.admin_notes = val;
+        return toast("Notes saved");
+      }
+    }
+  });
+
+  document.addEventListener("change", async (ev) => {
+    const el = ev.target.closest("[data-change]");
+    if (!el) return;
+    const kind = el.dataset.change;
+    if (kind === "category") { S.category = el.value; return go("events", { keepScroll: true }); }
+    if (kind === "checkin") {
+      const { error } = await sb.from("signups").update({ checked_in: el.checked }).eq("id", el.dataset.id);
+      if (error) { el.checked = !el.checked; return toast(errMsg(error), true); }
+      return toast(el.checked ? "Checked in" : "Check-in removed");
+    }
+    if (kind === "vol-field") {
+      const field = el.dataset.field;
+      const value = el.type === "checkbox" ? el.checked : el.value;
+      const { error } = await sb.from("profiles").update({ [field]: value }).eq("id", el.dataset.id);
+      if (error) { toast(errMsg(error), true); return renderVolunteers(); }
+      const p = S.volunteers.find((v) => v.id === el.dataset.id); if (p) p[field] = value;
+      toast("Saved");
+      if (field === "is_admin") renderVolunteers();
+    }
+  });
+
+  document.addEventListener("input", (ev) => {
+    if (ev.target.dataset.input === "vol-search") {
+      S.volSearch = ev.target.value;
+      const pos = ev.target.selectionStart;
+      renderVolunteers();
+      const box = document.getElementById("vol-search");
+      box.focus(); box.setSelectionRange(pos, pos);
+    }
+  });
+
+  document.addEventListener("submit", async (ev) => {
+    const form = ev.target.closest("form[data-form]");
+    if (!form) return;
+    ev.preventDefault();
+    const kind = form.dataset.form;
+    if (kind === "signin") {
+      const email = form.email.value.trim();
+      const btn = form.querySelector("button"); btn.disabled = true;
+      try { localStorage.setItem("vh:pending", S.pendingShift || ""); } catch {}
+      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
+      btn.disabled = false;
+      if (error) return toast(errMsg(error), true);
+      form.hidden = true;
+      document.getElementById("signin-sent").hidden = false;
+    }
+    if (kind === "profile") return saveProfile(form, ev.submitter?.dataset.submit === "finish");
+    if (kind === "event") return saveEvent(form);
+  });
+
+  // ---------- boot ----------
+  let booted = false;
+  async function onSession(session) {
+    S.session = session;
+    try { await loadProfile(); } catch (e) { console.error(e); }
+    if (!booted) {
+      booted = true;
+      let start = "events";
+      try {
+        start = sessionStorage.getItem("vh:view") || "events";
+        const pending = localStorage.getItem("vh:pending");
+        if (pending && session) { S.pendingShift = pending; localStorage.removeItem("vh:pending"); }
+      } catch {}
+      if (session && !onboarded()) start = "profile";
+      if (start === "signin" && session) start = "events";
+      if (location.hash.includes("access_token") || location.hash.includes("error")) history.replaceState(null, "", location.pathname);
+      return go(start);
+    }
+    go(session ? (S.view === "signin" ? (onboarded() ? "events" : "profile") : S.view) : "events");
+  }
+
+  sb.auth.getSession().then(({ data }) => onSession(data.session));
+  sb.auth.onAuthStateChange((event, session) => {
+    if (!booted) return;
+    if (event === "SIGNED_IN" && S.session?.user?.id === session?.user?.id) { S.session = session; return; }
+    if (event === "SIGNED_IN" || event === "SIGNED_OUT") onSession(session);
+    else if (session) S.session = session;
+  });
+})();
